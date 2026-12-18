@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podgląd bota Albion Online — event i zapisy</title>
+<style>
+:root{color-scheme:dark;--bg:#1e1f22;--panel:#2b2d31;--panel2:#313338;--muted:#aeb3bb;--text:#f2f3f5;--line:#3f4147;--accent:#d99b35;--green:#57c785;--blue:#5865f2;--red:#ed6b6b}
+*{box-sizing:border-box}body{margin:0;background:#17181b;color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}button{font:inherit;color:inherit}.top{height:58px;background:#111214;border-bottom:1px solid #303136;display:flex;align-items:center;padding:0 24px;gap:12px;position:sticky;top:0;z-index:2}.brand{font-weight:750}.pill{font-size:12px;background:#34363c;border-radius:20px;padding:4px 10px;color:#c9cbd1}.layout{max-width:1440px;margin:auto;padding:28px;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,.8fr);gap:24px}.preview,.review{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}.bar{height:48px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;background:#25262a;border-bottom:1px solid var(--line);color:#d6d7dc;font-size:13px}.channel{color:#fff;font-weight:650}.chat{padding:22px;min-height:690px;background:#313338}.date{text-align:center;color:#8f949e;font-size:12px;margin:2px 0 22px}.message{display:flex;gap:13px;margin:18px 0}.avatar{flex:0 0 42px;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(145deg,#8c542d,#e0a348);font-size:21px}.avatar.bot{background:linear-gradient(145deg,#77521a,#d99b35)}.meta{display:flex;align-items:baseline;gap:9px}.name{font-weight:700}.tag{font-size:10px;background:#5865f2;padding:1px 5px;border-radius:4px;font-weight:700}.time{font-size:11px;color:#9298a2}.content{color:#dbdee1;margin-top:3px}.embed{margin-top:10px;background:#292b2f;border-left:4px solid var(--accent);border-radius:4px;padding:17px 18px 13px;max-width:790px;box-shadow:0 2px 5px #17181b55}.eventtitle{font-size:20px;font-weight:750;margin:0 0 8px}.description{color:#d5d7dc;margin:0 0 15px;white-space:pre-line}.eventinfo{display:flex;gap:30px;border-top:1px solid #41434a;padding-top:12px;margin-bottom:12px}.label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#a6aab2;font-weight:700}.value{margin-top:2px}.mention{color:#c8cdfc;background:#414776;padding:1px 4px;border-radius:3px}.roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px}.rolecat{border-top:1px solid #41434a;padding-top:9px}.rolecat h3{margin:0 0 5px;color:#edc16d;font-size:12px;text-transform:uppercase;letter-spacing:.05em}.role{font-size:13px;color:#e0e1e4;padding:1px 0}.role .n{display:inline-block;width:25px;color:#b8bbc2;font-variant-numeric:tabular-nums}.taken{color:#a7e4ba}.footer{border-top:1px solid #41434a;color:#aeb2ba;font-size:11px;margin-top:12px;padding-top:9px}.threadlink{font-size:12px;color:#bec3ff;margin-top:9px}.thread{margin:18px 0 4px 55px;border-left:1px solid #46484f;padding-left:17px}.threadhead{display:flex;align-items:center;gap:7px;color:#b9bdc6;font-size:12px;margin:0 0 13px}.threadhead strong{color:#e0e1e5}.smallmsg{display:flex;gap:9px;margin:10px 0}.smallmsg .avatar{width:28px;height:28px;flex-basis:28px;font-size:14px}.smallmsg .content{font-size:13px}.instruction{background:#282a2e;border:1px solid #41434a;padding:10px 12px;border-radius:7px;max-width:570px;color:#d9dbe0;font-size:13px}.reaction{display:inline-block;border:1px solid #4b4d55;border-radius:10px;padding:0 7px;margin-top:6px;color:#c9ced6;font-size:12px}.compose{margin:20px 0 0 55px;background:#383a40;border-radius:8px;padding:12px 14px;color:#858a93;font-size:13px}.review{padding:0 20px 20px}.review h1{font-size:20px;margin:20px 0 5px}.sub{color:var(--muted);font-size:13px;margin-bottom:17px}.grade{display:flex;align-items:center;gap:12px;background:#242528;border:1px solid var(--line);border-radius:9px;padding:12px;margin-bottom:17px}.grade b{font-size:26px;color:#edc16d}.grade span{font-size:12px;color:#c4c7ce}.section{border-top:1px solid var(--line);padding:13px 0}.section h2{font-size:14px;margin:0 0 8px}.section ul{margin:0;padding-left:18px;color:#c6c8ce;font-size:13px}.section li{margin:6px 0}.good{color:var(--green)}.warn{color:#f0bb62}.bad{color:var(--red)}.tagline{display:flex;gap:7px;flex-wrap:wrap;margin-top:16px}.tagline span{background:#242528;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:11px;color:#c5c8cf}.bottom{max-width:1440px;margin:-8px auto 28px;padding:0 28px;color:#999ea8;font-size:12px}.note{border-left:3px solid var(--blue);padding:8px 12px;background:#24252a;border-radius:0 6px 6px 0;margin-top:12px;color:#c3c6ce;font-size:12px}
+@media(max-width:950px){.layout{grid-template-columns:1fr;padding:14px}.bottom{padding:0 14px}.chat{padding:15px}.roles{grid-template-columns:1fr 1fr}}@media(max-width:560px){.roles{grid-template-columns:1fr}.eventinfo{flex-direction:column;gap:9px}.thread{margin-left:12px}.compose{margin-left:12px}.top{padding:0 14px}}
+</style>
+</head>
+<body>
+<header class="top"><span>⚔️</span><span class="brand">Albion Event Manager</span><span class="pill">Wizualny mockup</span><span style="margin-left:auto;color:#aeb3bb;font-size:12px">Widok: kanał #eventy</span></header>
+<main class="layout">
+<section class="preview" aria-label="Podgląd kanału Discord">
+  <div class="bar"><span><span style="color:#888">#</span> <span class="channel">eventy</span></span><span>Przykład: ZvZ • 16 ról obsadzonych z 20</span></div>
+  <div class="chat">
+    <div class="date">15 grudnia 2026</div>
+    <div class="message">
+      <div class="avatar">K</div><div><div class="meta"><span class="name">Kamil</span><span class="time">Dzisiaj o 18:02</span></div><div class="content">/event tytul: ZvZ – Martlock czas: 15.12.2026 20:00</div></div>
+    </div>
+    <div class="message">
+      <div class="avatar bot">⚔</div><div style="min-width:0;flex:1"><div class="meta"><span class="name">Albion Event Manager</span><span class="tag">BOT</span><span class="time">Dzisiaj o 18:02</span></div>
+        <article class="embed">
+          <h1 class="eventtitle">⚔️ ZvZ – Martlock</h1>
+          <p class="description">CTA po reset day. IP 1500+, przygotuj zestaw zapasowy.
+Zbiórka: Martlock bank, 19:45. Shotcaller: Kamil.</p>
+          <div class="eventinfo"><div><div class="label">🕒 Czas wydarzenia</div><div class="value">15.12.2026 20:00</div></div><div><div class="label">👤 Organizator</div><div class="value"><span class="mention">@Kamil</span></div></div></div>
+          <div class="roles">
+            <div class="rolecat"><h3>Tanki</h3><div class="role"><span class="n">1.</span>Main Tank (1H Mace) <span class="taken">— <span class="mention">@Mati</span></span></div><div class="role"><span class="n">2.</span>Off-Tank (Heavy Mace)</div><div class="role"><span class="n">3.</span>Def Tank (Grovekeeper) <span class="taken">— <span class="mention">@Raven</span></span></div></div>
+            <div class="rolecat"><h3>Healerzy</h3><div class="role"><span class="n">4.</span>Main Healer (Fallen) <span class="taken">— <span class="mention">@Luna</span></span></div><div class="role"><span class="n">5.</span>Party Healer (Blight)</div><div class="role"><span class="n">6.</span>Rampant</div></div>
+            <div class="rolecat"><h3>Support</h3><div class="role"><span class="n">7.</span>Arcane (Enigmatic)</div><div class="role"><span class="n">8.</span>Locus <span class="taken">— <span class="mention">@Kamil</span></span></div><div class="role"><span class="n">9.</span>Oathkeepers</div><div class="role"><span class="n">10.</span>Lifecurse</div></div>
+            <div class="rolecat"><h3>DPS</h3><div class="role"><span class="n">11.</span>Permafrost <span class="taken">— <span class="mention">@Olek</span></span></div><div class="role"><span class="n">12.</span>Realmbreaker <span class="taken">— <span class="mention">@Zed</span></span></div><div class="role"><span class="n">13.</span>Spirithunter</div><div class="role"><span class="n">14.</span>Carving</div><div class="role"><span class="n">15.</span>Halberd</div><div class="role"><span class="n">16.</span>Siegebow</div><div class="role"><span class="n">17.</span>DPS 17</div><div class="role"><span class="n">18.</span>DPS 18</div><div class="role"><span class="n">19.</span>DPS 19</div><div class="role"><span class="n">20.</span>DPS 20</div></div>
+          </div>
+          <div class="footer">Zapisz się w wątku, wpisując numer roli.</div>
+        </article>
+        <div class="threadlink">↳ 1 odpowiedź · Zapisy: ZvZ – Martlock</div>
+        <div class="thread">
+          <div class="threadhead">🧵 <strong>Zapisy: ZvZ – Martlock</strong> <span>· 4 wiadomości</span></div>
+          <div class="smallmsg"><div class="avatar bot">⚔</div><div><div class="meta"><span class="name">Albion Event Manager</span><span class="tag">BOT</span><span class="time">18:02</span></div><div class="instruction">Wpisz numer roli (np. 12), aby się zapisać. Wpisz <b>0</b> lub <b>wypisz</b>, aby zrezygnować.</div></div></div>
+          <div class="smallmsg"><div class="avatar" style="background:linear-gradient(145deg,#385e79,#55a2bd)">Z</div><div><div class="meta"><span class="name">Zed</span><span class="time">18:04</span></div><div class="content">12 <span class="reaction">✅ 1</span></div></div></div>
+          <div class="smallmsg"><div class="avatar" style="background:linear-gradient(145deg,#7954a0,#bd8bdb)">L</div><div><div class="meta"><span class="name">Luna</span><span class="time">18:05</span></div><div class="content">4 <span class="reaction">✅ 1</span></div></div></div>
+          <div class="compose">Wiadomość w wątku… <span style="float:right">＋　GIF　😊</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<aside class="review">
+  <h1>Co już widać</h1><div class="sub">Ocena przykładu na podstawie aktualnego pliku bot.py</div>
+  <div class="grade"><b>✓</b><div><strong>Dobry szkielet MVP</strong><br><span>Embed, role, thread i pojedynczy zapis na rolę</span></div></div>
+  <div class="section"><h2><span class="good">✓</span> Działa w założonym przepływie</h2><ul><li>Event trafia na kanał, z którego użyto slash command.</li><li>Pod wiadomością powstaje wątek z instrukcją.</li><li>Numer roli przypisuje gracza; zajętą rolę blokuje.</li><li>Zmiana wyboru zwalnia poprzednią rolę.</li></ul></div>
+  <div class="section"><h2><span class="warn">△</span> Warto poprawić przed użyciem gildii</h2><ul><li><b>Zapisy ulotne:</b> restart usuwa eventy i przypisania. Dodać SQLite i odtworzenie aktywnych eventów.</li><li><b>Szablon 20-osobowy:</b> role 17–20 to ogólne „DPS 17–20”, a przykładowa lista zawiera 16 nazw. Uzupełnić je albo zmienić nazwę szablonu.</li><li><b>Brak kontroli organizatora:</b> dodać zamknięcie eventu, usuwanie i edycję, dostępne organizatorowi/moderatorom.</li><li><b>Konkurencyjne zapisy:</b> równoczesne zgłoszenia mogą nadpisać zajęcie. Zabezpieczyć operacje blokadą.</li><li><b>Format czasu:</b> walidacja tekstowa, bez strefy czasowej ani znacznika Discordowego czasu lokalnego.</li><li><b>Za długi embed:</b> 20 ról mieści się tutaj, ale większe składy mogą przekroczyć limity pól Discorda.</li></ul></div>
+  <div class="section"><h2><span class="bad">!</span> Drobne zachowanie do dopracowania</h2><ul><li>Wiadomość z numerem pozostaje w wątku i dostaje ✅; wymaganie dopuszczało ten wariant.</li><li>Niepoprawny tekst jest ignorowany, więc zostaje w wątku.</li><li>Przy błędzie edycji Embeda stan w pamięci może już być zmieniony.</li><li>Każdy bot ignorowany, a zwykła rozmowa zachowana — wygodne dla luźnego czatu.</li></ul></div>
+  <div class="tagline"><span>discord.py 2.x</span><span>Slash command</span><span>Wiele eventów</span><span>Message Content Intent</span></div>
+  <div class="note">To jest statyczny mockup wyglądu i przegląd obecnej implementacji. Nie łączy się z Discordem ani nie uruchamia bota.</div>
+</aside>
+</main>
+<div class="bottom">Podgląd demonstracyjny • Przykładowe nazwy użytkowników i zapisy • Układ responsywny dla telefonu i desktopu</div>
+</body>
+</html>
