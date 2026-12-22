@@ -3,6 +3,7 @@
 # Python 3.10+ | discord.py 2.x
 
 import asyncio
+import base64
 import logging
 import math
 import shlex
@@ -20,10 +21,12 @@ import os
 import re
 import random
 import shutil
+import subprocess
 import sqlite3
 import sys
 import time
 import traceback
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -43,17 +46,25 @@ TOKEN = os.getenv("DISCORD_TOKEN")
 if not TOKEN:
     raise RuntimeError("Ustaw DISCORD_TOKEN w pliku .env lub w zmiennych środowiskowych.")
 
-BOT_VERSION = "v1.01.64"
 ERROR_RECIPIENT_ID = 1357986195585503284
 # Tylko ta osoba może publikować zapowiedzi restartu.
 RESTART_ANNOUNCER_ID = 1357986195585503284
+# Tylko ta osoba może ręcznie synchronizować slash-komendy (@bot sync).
+COMMAND_SYNC_OWNER_ID = 1357986195585503284
 # Wpisz później ID kanału. Wartość 0 oznacza kanał użycia komendy.
 RESTART_NOTICE_CHANNEL_ID = 1583582646456422481
 # Wstaw tutaj ID rang, które poza organizatorem mogą używać panelu eventu.
 # Przykład: EVENT_MANAGER_ROLE_IDS = {123456789012345678, 987654321098765432}
-EVENT_MANAGER_ROLE_IDS: set[int] = set(1560661114512220241,1560597026293420072)
+EVENT_MANAGER_ROLE_IDS: set[int] = {1560661114512220241,1560597026293420072}
 # Rangi uprawnione do publicznych raportów /raporty i historii /zvz. Wstaw tu ID rang oficerskich.
-BALANCE_REPORT_ROLE_IDS: set[int] = set(1560661114512220241,1560597026293420072)
+BALANCE_REPORT_ROLE_IDS: set[int] = {1560661114512220241,1560597026293420072}
+# Tylko te ID (rangi albo pojedynczy użytkownicy) mogą używać komend
+# /raporty, /zvz, /cta, /bal-dodaj i /bal-odejmij.
+RESTRICTED_COMMAND_IDS: set[int] = {1560597026293420072, 1560661114512220241}
+RESTRICTED_COMMAND_DENIED = "Nie masz uprawnień do tej komendy."
+# Pełny dostęp właściciela (RESTART_ANNOUNCER_ID) do wszystkich komend.
+# Domyślnie wyłączony; włączany prywatną wiadomością do bota "dostęp włącz", stan zapisany w bazie.
+OWNER_FULL_ACCESS = False
 
 TEMPLATE_FILE = Path(__file__).with_name("saved_templates.json")
 DATABASE_FILE = Path(__file__).with_name("albion_bot.sqlite3")
@@ -74,288 +85,6 @@ _error_suppressed: dict[str, int] = {}
 _error_last_dm_at = 0.0
 _startup_errors: list[tuple[BaseException, str]] = []
 _bot_online_notified = False
-
-# Nazwy map Black Zone z katalogu stref Albion Online; podpowiedzi nie obejmują miast,
-# map Królewskiego Kontynentu, Mists ani Roads of Avalon.
-# Źródło listy: https://albion-online-objectives.com/docs/guides/black-zone-maps/
-ALBION_MAPS = (
-    'Avalanche Incline',
-    'Avalanche Ravine',
-    'Battlebrae Flatland',
-    'Battlebrae Grassland',
-    'Battlebrae Lake',
-    'Battlebrae Meadow',
-    'Battlebrae Peaks',
-    'Battlebrae Plain',
-    'Black Monastery',
-    'Bleachskull Desert',
-    'Bleachskull Steppe',
-    'Braemore Lowland',
-    'Braemore Upland',
-    'Brambleshore Hinterlands',
-    'Citadel of Ash',
-    'Daemonium Keep',
-    'Darkbough Snag',
-    'Deadpine Forest',
-    'Deathreach Priory',
-    'Deathwisp Bog',
-    'Deathwisp Sink',
-    'Deepwood Copse',
-    'Deepwood Dell',
-    'Deepwood Gorge',
-    'Deepwood Pines',
-    'Driftwood Glen',
-    'Driftwood Hollow',
-    'Driftwood Vale',
-    'Drownfield Course',
-    'Drownfield Fen',
-    'Drownfield Mire',
-    'Drownfield Quag',
-    'Drownfield Rut',
-    'Drownfield Sink',
-    'Drownfield Slough',
-    'Drownfield Wetland',
-    'Drybasin Oasis',
-    'Drybasin Riverbed',
-    'Drytop Pillars',
-    'Drytop Riverbed',
-    'Dryvein Confluence',
-    'Dryvein Cross',
-    'Dryvein End',
-    'Dryvein Oasis',
-    'Dryvein Plain',
-    'Dryvein Riverbed',
-    'Dryvein Steppe',
-    'Eldersleep',
-    'Everwinter Crossing',
-    'Everwinter Expanse',
-    'Everwinter Gap',
-    'Everwinter Gorge',
-    'Everwinter Incline',
-    'Everwinter Peak',
-    'Everwinter Passage',
-    'Everwinter Plain',
-    'Everwinter Reach',
-    'Everwinter Shores',
-    'Eye of the Forest',
-    'Farshore Bay',
-    'Farshore Cape',
-    'Farshore Drylands',
-    'Farshore Esker',
-    'Farshore Heath',
-    'Farshore Lagoon',
-    'Firesink Caldera',
-    'Firesink Trench',
-    'Flammog Desolation',
-    'Flammog Fork',
-    'Flammog Valley',
-    'Flatrock Cliffs',
-    'Flatrock Plateau',
-    'Floatshoal Bight',
-    'Floatshoal Fissure',
-    'Floatshoal Floe',
-    'Frostbite Chasm',
-    'Frostbite Mountain',
-    'Frostpeak Ascent',
-    'Frostpeak Vista',
-    'Frostseep Crevasse',
-    'Frostseep Ravine',
-    'Frostspring Passage',
-    'Frostspring Volcano',
-    'Giantweald Copse',
-    'Giantweald Dale',
-    'Giantweald Edge',
-    'Giantweald Glade',
-    'Giantweald Roots',
-    'Giantweald Woods',
-    'Glacierbreak Summit',
-    'Glacierfall Canyon',
-    'Glacierfall Cross',
-    'Glacierfall Fissure',
-    'Glacierfall Pass',
-    'Glacierfall Passage',
-    'Glacierfall Valley',
-    'Gravemound Brim',
-    'Gravemound Cliffs',
-    'Gravemound Hills',
-    'Gravemound Knoll',
-    'Gravemound Slope',
-    'Greenhollow Copse',
-    'Greenhollow Vale',
-    'Greenshore Bay',
-    'Greenshore Peninsula',
-    'Hightree Borderlands',
-    'Hightree Cliffs',
-    'Hightree Dale',
-    'Hightree Enclave',
-    'Hightree Glade',
-    'Hightree Hillock',
-    'Hightree Isle',
-    'Hightree Lake',
-    'Hightree Levee',
-    'Hightree Pass',
-    'Hightree Steep',
-    'Hightree Strand',
-    'Highstone Grassland',
-    'Highstone Loch',
-    'Highstone Meadow',
-    'Highstone Mound',
-    'Highstone Plains',
-    'Highstone Plateau',
-    'Iceburn Cliffs',
-    'Iceburn Firth',
-    'Iceburn Peaks',
-    'Iceburn Tundra',
-    'Longfen Arms',
-    'Longfen Marsh',
-    'Longfen Veins',
-    'Meltwater Bog',
-    'Meltwater Channel',
-    'Meltwater Delta',
-    'Meltwater Sump',
-    'Mudfoot Mounds',
-    'Mudfoot Sump',
-    'Munten Fell',
-    'Munten Rise',
-    'Munten Tundra',
-    'Murdergulch Cross',
-    'Murdergulch Divide',
-    'Murdergulch Gap',
-    'Murdergulch Ravine',
-    'Murdergulch Trail',
-    'Northstrand Beach',
-    'Northstrand Dunes',
-    'Parchsand Cliffs',
-    'Parchsand Drought',
-    'Razorrock Bank',
-    'Razorrock Chasm',
-    'Razorrock Edge',
-    'Razorrock Gulch',
-    'Razorrock Passage',
-    'Razorrock Ravine',
-    'Razorrock Valley',
-    'Razorrock Verge',
-    'Redtree Enclave',
-    'Rivercopse Crossing',
-    'Rivercopse Curve',
-    'Rivercopse Fount',
-    'Rivercopse Path',
-    'Runnelvein Bog',
-    'Runnelvein Sink',
-    'Runnelvein Slough',
-    'Sandmount Ascent',
-    'Sandmount Desert',
-    'Sandmount Esker',
-    'Sandmount Strand',
-    'Sandrift Coast',
-    'Sandrift Dunes',
-    'Sandrift Expanse',
-    'Sandrift Fringe',
-    'Sandrift Prairie',
-    'Sandrift Shore',
-    'Sandrift Steppe',
-    'Scuttlesink Marsh',
-    'Scuttlesink Mouth',
-    'Scuttlesink Pools',
-    'Shaleheath Hills',
-    'Shaleheath Steep',
-    'Skullmarsh Lower',
-    'Skullmarsh Upper',
-    'Skylake Bridge',
-    'Skylake Hinterlands',
-    'Skysand Plateau',
-    'Skysand Ridge',
-    'Slakesands Canyon',
-    'Slakesands Mesa',
-    'Southgrove Copse',
-    'Southgrove Escarp',
-    'Southgrove Thicket',
-    'Springsump Basin',
-    'Springsump Melt',
-    'Springsump Wetland',
-    'Stonelake Fields',
-    'Stonelake Hillock',
-    'Stonemouth Bay',
-    'Stonemouth Northbluff',
-    'Stonemouth Southbluff',
-    'Sunfang Approach',
-    'Sunfang Cliffs',
-    'Sunfang Dawn',
-    'Sunfang Ravine',
-    'Sunfang Wasteland',
-    'Sunkenbough Spring',
-    'Sunkenbough Woods',
-    'Sunstrand Delta',
-    'Sunstrand Dunes',
-    'Sunstrand Quicksands',
-    'Sunstrand Shoal',
-    'Swiftsands Basin',
-    'Swiftsands Chaparral',
-    'Swiftsands Plain',
-    'Thirstwater Gully',
-    'Thirstwater Steppe',
-    'Thirstwater Waste',
-    'Thunderrock Ascent',
-    'Thunderrock Draw',
-    'Thunderrock Rapids',
-    'Thunderrock Upland',
-    'Timberscar Copse',
-    'Timberscar Dell',
-    'Timberslope Dell',
-    'Timberslope Grove',
-    'Timberslope Bridge',
-    'Timbertop Dale',
-    'Timbertop Escarp',
-    'Timbertop Wood',
-    'Twinchannel Narrows',
-    'Unhallowed Cloister',
-    'Wailing Bulwark',
-    'Watchwood Bluffs',
-    'Watchwood Grove',
-    'Watchwood Lakeside',
-    'Watchwood Precipice',
-    'Westweald Shore',
-    'Westweald Thicket',
-    'Wetgrave Bog',
-    'Wetgrave Marsh',
-    'Wetgrave Swale',
-    'Whitebank Cross',
-    'Whitebank Descent',
-    'Whitebank Ridge',
-    'Whitebank Shore',
-    'Whitebank Stream',
-    'Whitebank Wall',
-    'Whitecliff Peak',
-    'Whitecliff Expanse',
-    'Whitepeak Ascent',
-    'Whitepeak Spring',
-    'Whitepeak Tundra',
-    'Whitewall Pass',
-    'Whitewall Ridge',
-    'Widemoor Delta',
-    'Widemoor End',
-    'Widemoor Estuary',
-    'Widemoor Fen',
-    'Widemoor Flats',
-    'Widemoor Hills',
-    'Widemoor Pool',
-    'Widemoor Shore',
-    'Widemoor Woods',
-    'Willowshade Icemarsh',
-    'Willowshade Hills',
-    'Willowshade Lake',
-    'Willowshade Mire',
-    'Willowshade Pools',
-    'Willowshade Sink',
-    'Willowshade Wetlands',
-    'Windgrass Border',
-    'Windgrass Coast',
-    'Windgrass Fields',
-    'Windgrass Gully',
-    'Windgrass Precipice',
-    'Windgrass Rill',
-    'Windgrass Terrace',
-)
 
 
 async def send_status_notice(message: str) -> None:
@@ -463,12 +192,25 @@ async def report_error(error: BaseException, source: str) -> None:
 
 
 # ── Trwałe saldo i historia zmian ────────────────────────────────────────────
+@contextmanager
+def _db():
+    """Połączenie z bazą: zatwierdza zmiany, przy błędzie cofa i ZAWSZE zamyka plik.
+    (Samo `with sqlite3.connect(...)` nie zamyka połączenia.)"""
+    connection = sqlite3.connect(DATABASE_FILE, timeout=15)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
 def init_database() -> None:
     """Tworzy lokalne tabele; saldo jest osobne dla każdej gildii."""
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         connection.execute("CREATE TABLE IF NOT EXISTS persistent_events (thread_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS persistent_panels (message_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS persistent_music (guild_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+        connection.execute("CREATE TABLE IF NOT EXISTS bot_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         connection.execute(
             """CREATE TABLE IF NOT EXISTS balances (
                 guild_id INTEGER NOT NULL,
@@ -537,10 +279,48 @@ def init_database() -> None:
             connection.execute(
                 "ALTER TABLE balance_ledger ADD COLUMN operator_role_ids TEXT NOT NULL DEFAULT ''"
             )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS cta_attendance_state (thread_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS cta_attendance_results (
+                guild_id INTEGER NOT NULL,
+                thread_id INTEGER NOT NULL,
+                player_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, thread_id, player_id)
+            )"""
+        )
+        # Indeksy przyspieszają raporty, /zvz i wygasanie obiektów przy rosnącej bazie.
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS idx_ledger_guild_created ON balance_ledger (guild_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_ledger_guild_user ON balance_ledger (guild_id, user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_zvz_guild_player ON zvz_content_activity (guild_id, player_id)",
+            "CREATE INDEX IF NOT EXISTS idx_objectives_guild_expires ON timed_objectives (guild_id, expires_at)",
+            "CREATE INDEX IF NOT EXISTS idx_objectives_expires ON timed_objectives (expires_at)",
+        ):
+            connection.execute(statement)
+        row = connection.execute("SELECT value FROM bot_settings WHERE key = 'owner_full_access'").fetchone()
+    global OWNER_FULL_ACCESS
+    OWNER_FULL_ACCESS = bool(row and row[0] == "1")
+
+
+def _save_owner_full_access(enabled: bool) -> None:
+    with _db() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO bot_settings (key, value) VALUES ('owner_full_access', ?)",
+            ("1" if enabled else "0",),
+        )
+
+
+def owner_has_full_access(user_id: int) -> bool:
+    """Właściciel omija ograniczenia komend tylko po włączeniu pełnego dostępu (DM \"dostęp włącz\")."""
+    return OWNER_FULL_ACCESS and user_id == RESTART_ANNOUNCER_ID
 
 
 def _get_balance(guild_id: int, user_id: int) -> int:
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         row = connection.execute(
             "SELECT amount FROM balances WHERE guild_id = ? AND user_id = ?",
             (guild_id, user_id),
@@ -557,7 +337,7 @@ def _save_timed_objective(
     creator_id: int,
     expires_at: int,
 ) -> int:
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         cursor = connection.execute(
             """INSERT INTO timed_objectives
                (guild_id, channel_id, message_id, item_name, map_name, creator_id, expires_at)
@@ -571,7 +351,7 @@ def _save_timed_objective(
 def _list_timed_objectives(
     guild_id: int, now: int, channel_id: int | None = None
 ) -> list[tuple[int, str, str, int, int]]:
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         if channel_id is None:
             rows = connection.execute(
                 """SELECT id, item_name, map_name, creator_id, expires_at
@@ -591,7 +371,7 @@ def _list_timed_objectives(
 
 
 def _get_objective_list_panel(guild_id: int, channel_id: int) -> int | None:
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         row = connection.execute(
             "SELECT message_id FROM objective_list_panels WHERE guild_id = ? AND channel_id = ?",
             (guild_id, channel_id),
@@ -600,7 +380,7 @@ def _get_objective_list_panel(guild_id: int, channel_id: int) -> int | None:
 
 
 def _save_objective_list_panel(guild_id: int, channel_id: int, message_id: int) -> None:
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute(
             """INSERT INTO objective_list_panels (guild_id, channel_id, message_id)
                VALUES (?, ?, ?)
@@ -611,7 +391,7 @@ def _save_objective_list_panel(guild_id: int, channel_id: int, message_id: int) 
 
 
 def _list_objective_list_panels() -> list[tuple[int, int, int]]:
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         rows = connection.execute(
             "SELECT guild_id, channel_id, message_id FROM objective_list_panels"
         ).fetchall()
@@ -619,7 +399,7 @@ def _list_objective_list_panels() -> list[tuple[int, int, int]]:
 
 
 def _get_timed_objective(objective_id: int, guild_id: int):
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         row = connection.execute(
             """SELECT id, channel_id, message_id, creator_id, expires_at
                FROM timed_objectives WHERE id = ? AND guild_id = ?""",
@@ -632,7 +412,7 @@ def _get_expired_timed_objectives(now: int) -> list[tuple[int, int, int, int]]:
     # Samonaprawa starej lub pustej bazy po wdrożeniu nowej wersji bota.
     # Zapobiega awarii zadania, jeśli tabela nie powstała podczas startu.
     init_database()
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         rows = connection.execute(
             "SELECT id, guild_id, channel_id, message_id FROM timed_objectives WHERE expires_at <= ?",
             (now,),
@@ -641,7 +421,7 @@ def _get_expired_timed_objectives(now: int) -> list[tuple[int, int, int, int]]:
 
 
 def _delete_timed_objective(objective_id: int) -> None:
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("DELETE FROM timed_objectives WHERE id = ?", (objective_id,))
         connection.commit()
 
@@ -657,7 +437,7 @@ def _apply_balance_change(
     operator_role_ids: tuple[int, ...] = (),
 ) -> int:
     """Atomowo zmienia saldo i zapisuje pozycję historii."""
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(
             "SELECT amount FROM balances WHERE guild_id = ? AND user_id = ?",
@@ -694,7 +474,7 @@ def _transfer_balance(
     """Przenosi kwotę atomowo i zapisuje obie strony przelewu w historii."""
     if amount <= 0 or sender_id == recipient_id:
         raise ValueError("Nieprawidłowy przelew.")
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         balances = {
             int(user_id): int(balance)
@@ -748,7 +528,7 @@ def _apply_balance_changes(
 ) -> dict[int, int]:
     """Atomowo stosuje tę samą zmianę do wybranych uczestników eventu."""
     results: dict[int, int] = {}
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         for user_id in dict.fromkeys(user_ids):
             row = connection.execute(
@@ -794,7 +574,7 @@ def _get_balance_ledger_rows(
     if player_id is not None:
         clauses.append("user_id = ?")
         params.append(player_id)
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         rows = connection.execute(
             """SELECT id, user_id, change_amount, balance_after, action, note,
                       operator_id, event_thread_id, operator_role_ids, created_at
@@ -816,7 +596,7 @@ def _record_zvz_content_activity(
     """Zapisuje obecność uczestników ZvZ tylko raz na dany content."""
     if not player_ids:
         return 0
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         cursor = connection.executemany(
             """INSERT OR IGNORE INTO zvz_content_activity
                (guild_id, thread_id, player_id, event_title, organizer_id, organizer_role_ids)
@@ -853,7 +633,7 @@ def _get_zvz_activity_rows(
     limit_clause = " LIMIT ? OFFSET ?" if limit is not None else ""
     if limit is not None:
         params.extend((limit, offset))
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         rows = connection.execute(
             """SELECT id, player_id, event_title, organizer_id, organizer_role_ids,
                       thread_id, created_at
@@ -874,40 +654,60 @@ def _count_zvz_activity(guild_id: int, player_id: int | None = None) -> int:
     if player_id is not None:
         query += " AND player_id = ?"
         params = (guild_id, player_id)
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         row = connection.execute(query, params).fetchone()
     return int(row[0]) if row else 0
 
 
-def _get_zvz_cta_counts(guild_id: int, player_id: int | None, limit: int, offset: int, recent_only: bool = True) -> list[tuple[int, int, str]]:
-    """Zlicza unikalne zakończone CTA dla każdego gracza."""
-    query = "SELECT player_id, COUNT(DISTINCT thread_id) AS cta_count, strftime('%d.%m.%Y', MAX(created_at)) AS last_date FROM zvz_content_activity WHERE guild_id = ?"
-    params = [guild_id]
+# CTA zaliczone (kind 'cta') razem z no-show i spóźnieniami ('no_show', 'late').
+_ZVZ_ROWS_SQL = """(
+    SELECT guild_id, thread_id, player_id, created_at, 'cta' AS kind FROM zvz_content_activity
+    UNION ALL
+    SELECT guild_id, thread_id, player_id, created_at, status AS kind FROM cta_attendance_results
+)"""
+
+
+def _zvz_filter(guild_id: int, player_id: int | None, recent_only: bool) -> tuple[str, list[int]]:
+    query, params = " WHERE guild_id = ?", [guild_id]
     if player_id is not None:
         query += " AND player_id = ?"
         params.append(player_id)
     if recent_only:
-        query += " AND created_at >= datetime('now', '-14 days') AND created_at <= datetime('now')"
-    query += " GROUP BY player_id ORDER BY cta_count DESC, player_id ASC LIMIT ? OFFSET ?"
-    params.extend((limit, offset))
-    with sqlite3.connect(DATABASE_FILE) as connection:
-        return [(int(uid), int(count), str(last_date or "brak danych")) for uid, count, last_date in connection.execute(query, params).fetchall()]
+        query += " AND created_at >= datetime('now', '-7 days') AND created_at <= datetime('now')"
+    return query, params
+
+
+def _get_zvz_cta_counts(guild_id: int, player_id: int | None, limit: int, offset: int, recent_only: bool = True) -> list[tuple[int, int, str, int, int]]:
+    """Zlicza zaliczone CTA, no-show i spóźnienia każdego gracza."""
+    where, params = _zvz_filter(guild_id, player_id, recent_only)
+    query = (
+        "SELECT player_id, COUNT(DISTINCT CASE WHEN kind = 'cta' THEN thread_id END) AS cta_count, "
+        "strftime('%d.%m.%Y', MAX(CASE WHEN kind = 'cta' THEN created_at END)) AS last_date, "
+        "SUM(kind = 'no_show'), SUM(kind = 'late') FROM " + _ZVZ_ROWS_SQL + where
+        + " GROUP BY player_id ORDER BY cta_count DESC, player_id ASC LIMIT ? OFFSET ?"
+    )
+    with _db() as connection:
+        return [
+            (int(uid), int(count), str(last_date or "brak"), int(no_show), int(late))
+            for uid, count, last_date, no_show, late in connection.execute(query, [*params, limit, offset]).fetchall()
+        ]
 
 
 def _count_zvz_players(guild_id: int, player_id: int | None = None, recent_only: bool = True) -> int:
-    query = "SELECT COUNT(DISTINCT player_id) FROM zvz_content_activity WHERE guild_id = ?"
-    params = [guild_id]
-    if player_id is not None:
-        query += " AND player_id = ?"
-        params.append(player_id)
-    if recent_only:
-        query += " AND created_at >= datetime('now', '-14 days') AND created_at <= datetime('now')"
-    with sqlite3.connect(DATABASE_FILE) as connection:
-        return int(connection.execute(query, params).fetchone()[0])
+    where, params = _zvz_filter(guild_id, player_id, recent_only)
+    with _db() as connection:
+        return int(connection.execute("SELECT COUNT(DISTINCT player_id) FROM " + _ZVZ_ROWS_SQL + where, params).fetchone()[0])
+
+
+def _count_zvz_total_cta(guild_id: int, recent_only: bool = True) -> int:
+    """Liczba wszystkich zakończonych CTA w wybranym okresie (podstawa do %)."""
+    where, params = _zvz_filter(guild_id, None, recent_only)
+    with _db() as connection:
+        return int(connection.execute("SELECT COUNT(DISTINCT thread_id) FROM " + _ZVZ_ROWS_SQL + where, params).fetchone()[0])
 
 
 def _get_first_ledger_timestamp(guild_id: int) -> int | None:
-    with sqlite3.connect(DATABASE_FILE) as connection:
+    with _db() as connection:
         row = connection.execute(
             "SELECT MIN(created_at) FROM balance_ledger WHERE guild_id = ?",
             (guild_id,),
@@ -1139,6 +939,7 @@ class EventData:
     template_message_id: int = 0
     ended_by_id: int = 0
     ended_by_role_ids: tuple[int, ...] = ()
+    ended_at: int = 0  # Czas zakończenia (unix), do automatycznego usuwania /content.
 
 
 active_events: dict[int, EventData] = {}
@@ -1147,16 +948,22 @@ signup_lock = asyncio.Lock()
 
 def _save_event_state(event: EventData) -> None:
     """Zapisuje stan eventu po każdej zmianie."""
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute(
             "INSERT OR REPLACE INTO persistent_events (thread_id, payload) VALUES (?, ?)",
             (event.thread_id, json.dumps(asdict(event), ensure_ascii=False)),
         )
 
 
+def _delete_event_state(thread_id: int) -> None:
+    with _db() as connection:
+        connection.execute("DELETE FROM persistent_events WHERE thread_id = ?", (thread_id,))
+        connection.execute("DELETE FROM cta_attendance_state WHERE thread_id = ?", (thread_id,))
+
+
 def _load_event_states() -> list[EventData]:
     events = []
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         rows = connection.execute("SELECT payload FROM persistent_events").fetchall()
     for (payload,) in rows:
         try:
@@ -1222,7 +1029,10 @@ async def update_event_message(event: EventData) -> None:
         channel = await bot.fetch_channel(event.channel_id)
     embeds = make_embeds(event)
     for page_index, message_id in enumerate(event.message_ids):
-        message = await channel.fetch_message(message_id)
+        try:
+            message = await channel.fetch_message(message_id)
+        except discord.NotFound:
+            continue  # Strona eventu została usunięta ręcznie.
         page_embeds = embeds[page_index * 10 : (page_index + 1) * 10]
         await message.edit(embeds=page_embeds)
 
@@ -1283,8 +1093,24 @@ class ErrorReportingView(discord.ui.View):
             pass
 
 
+def spotify_basic_auth_header(login: str, password: str) -> str:
+    """Nagłówek HTTP Basic (zamiast przestarzałego aiohttp.BasicAuth)."""
+    credentials = f"{login}:{password}".encode("latin1")
+    return "Basic " + base64.b64encode(credentials).decode("ascii")
+
+
+def has_restricted_command_access(interaction: discord.Interaction) -> bool:
+    """Dostęp do /raporty, /zvz, /cta, /bal-dodaj i /bal-odejmij."""
+    user = interaction.user
+    if user.id in RESTRICTED_COMMAND_IDS or owner_has_full_access(user.id):
+        return True
+    if interaction.guild is None:
+        return False
+    return any(role.id in RESTRICTED_COMMAND_IDS for role in getattr(user, "roles", ()))
+
+
 def can_manage_event(interaction: discord.Interaction, event: EventData) -> bool:
-    if interaction.user.id == event.author_id:
+    if interaction.user.id == event.author_id or owner_has_full_access(interaction.user.id):
         return True
     member_roles = getattr(interaction.user, "roles", ())
     return any(role.id in EVENT_MANAGER_ROLE_IDS for role in member_roles)
@@ -1302,6 +1128,7 @@ async def finish_event_on_settlement(event: EventData, actor: discord.Member) ->
         old_actor, old_roles = event.ended_by_id, event.ended_by_role_ids
         if not was_ended:
             event.ended = True
+            event.ended_at = int(time.time())
             event.ended_by_id = actor.id
             event.ended_by_role_ids = tuple(role.id for role in actor.roles)
             try:
@@ -1312,11 +1139,12 @@ async def finish_event_on_settlement(event: EventData, actor: discord.Member) ->
                 await report_error(error, "event:settlement_close")
                 return False
         if event.is_zvz:
+            attended = await finish_cta_attendance(event)
             try:
                 # Unikalność gildii, wątku i gracza zapobiega podwójnemu naliczeniu.
                 await asyncio.to_thread(
                     _record_zvz_content_activity, event.guild_id, event.thread_id,
-                    tuple(event.signups), event.title, event.ended_by_id or actor.id,
+                    attended, event.title, event.ended_by_id or actor.id,
                     tuple(event.ended_by_role_ids),
                 )
             except sqlite3.Error as error:
@@ -1329,6 +1157,8 @@ async def finish_event_on_settlement(event: EventData, actor: discord.Member) ->
             message = await channel.fetch_message(event.message_ids[0])
             await message.edit(view=EventControlPanel(event, allow_settlement=event.allow_settlement))
             await update_event_message(event)
+        except discord.NotFound:
+            pass  # Wiadomość eventu usunięto; rozliczenie i tak jest zapisane.
         except (discord.HTTPException, discord.ClientException, IndexError) as error:
             await report_error(error, "event:settlement_update")
     return True
@@ -1741,7 +1571,7 @@ class SaveTemplateView(ErrorReportingView):
             return True
         await interaction.response.send_message(
             "Tylko organizator lub skonfigurowana ranga może zapisać układ.",
-            ephemeral=False,
+            ephemeral=True,
         )
         return False
 
@@ -1774,7 +1604,7 @@ class EventControlPanel(ErrorReportingView):
             return True
         await interaction.response.send_message(
             "Panel jest dostępny tylko dla organizatora i skonfigurowanych rang.",
-            ephemeral=False,
+            ephemeral=True,
         )
         return False
 
@@ -1790,6 +1620,7 @@ class EventControlPanel(ErrorReportingView):
                 await interaction.response.send_message("Content jest już zakończony.", ephemeral=False)
                 return
             self.event.ended = True
+            self.event.ended_at = int(time.time())
             self.event.ended_by_id = interaction.user.id
             self.event.ended_by_role_ids = tuple(role.id for role in interaction.user.roles)
             try:
@@ -1804,12 +1635,13 @@ class EventControlPanel(ErrorReportingView):
         button.disabled = True
         try:
             if self.event.is_zvz and interaction.guild is not None:
+                attended = await finish_cta_attendance(self.event)
                 try:
                     count = await asyncio.to_thread(
                         _record_zvz_content_activity,
                         self.event.guild_id,
                         self.event.thread_id,
-                        tuple(self.event.signups),
+                        attended,
                         self.event.title,
                         interaction.user.id,
                         tuple(role.id for role in interaction.user.roles),
@@ -1839,6 +1671,15 @@ class EventControlPanel(ErrorReportingView):
                 interaction, "Discord zwrócił błąd podczas kończenia contentu."
             )
 
+    @discord.ui.button(label="Edytuj content", style=discord.ButtonStyle.secondary, emoji="✏️", custom_id="mangowy:event:edit")
+    async def edit_content(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.event.ended:
+            await interaction.response.send_message("Zakończonego contentu nie można edytować.", ephemeral=True)
+            return
+        await interaction.response.send_modal(EditEventModal(self.event))
+
     @discord.ui.button(
         label="Rozliczenie contentu", style=discord.ButtonStyle.success, emoji="🧾", custom_id="mangowy:event:settlement"
     )
@@ -1849,6 +1690,125 @@ class EventControlPanel(ErrorReportingView):
         await interaction.response.send_message(
             content=picker._page_text(), ephemeral=False, view=picker
         )
+
+
+def roles_to_text(roles: list[tuple[str, str]]) -> str:
+    """Zamienia skład z powrotem na tekst, który parse_roles odczyta identycznie."""
+    lines: list[str] = []
+    current_category = "Role"
+    for category, role_name in roles:
+        risky = (
+            ":" in role_name or "|" in role_name or role_name.startswith("[")
+            or re.match(r"^\s*\d{1,3}[.)\-:]", role_name)
+        )
+        if risky:
+            lines.append(f"{category} | {role_name}")
+            continue
+        if category != current_category:
+            lines.append(f"[{category}]")
+            current_category = category
+        lines.append(role_name)
+    return "\n".join(lines)
+
+
+def event_page_count(role_count: int) -> int:
+    return (max(1, (role_count + 19) // 20) + 9) // 10
+
+
+class EditEventModal(ErrorReportingModal):
+    """Edycja już opublikowanego contentu: nagłówek, skład i stopka."""
+
+    def __init__(self, event: EventData):
+        super().__init__(title="Edytuj content", timeout=600)
+        self.event = event
+        self.header_input = discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, max_length=256, default=event.title[:256],
+        )
+        self.add_item(discord.ui.Label(text="Nagłówek (nazwa i czas)", component=self.header_input))
+        roles_text = roles_to_text(event.roles)
+        self.roles_input = discord.ui.TextInput(
+            placeholder="Po jednej roli w linii. Puste pole = skład bez zmian.",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=4000,
+            default=roles_text if len(roles_text) <= 4000 else None,
+        )
+        self.add_item(discord.ui.Label(text="Role", component=self.roles_input))
+        self.footer_input = discord.ui.TextInput(
+            placeholder="Dodatkowa informacja na dole embeda (opcjonalnie)",
+            required=False,
+            max_length=500,
+            default=event.footer[:500] or None,
+        )
+        self.add_item(discord.ui.Label(text="Stopka", component=self.footer_input))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        event = self.event
+        if not can_manage_event(interaction, event):
+            await interaction.response.send_message(
+                "Panel jest dostępny tylko dla organizatora i skonfigurowanych rang.", ephemeral=True
+            )
+            return
+        title = re.sub(r"@everyone", "", self.header_input.value, flags=re.IGNORECASE).strip(" \t-–—|,")
+        if not title:
+            await interaction.response.send_message("Wpisz nagłówek.", ephemeral=True)
+            return
+        if not event.allow_settlement and re.search(r"\bzvz\b", title, flags=re.IGNORECASE):
+            await interaction.response.send_message("Contenty ZvZ twórz komendą `/cta`.", ephemeral=True)
+            return
+        roles_text = self.roles_input.value.strip()
+        if roles_text:
+            try:
+                roles = parse_roles(roles_text)
+            except ValueError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+        else:
+            roles = list(event.roles)
+        if event_page_count(len(roles)) != len(event.message_ids):
+            await interaction.response.send_message(
+                "Ta zmiana wymaga innej liczby wiadomości ze składem (ponad 100 miejsc). "
+                "Utwórz nowy content.", ephemeral=True,
+            )
+            return
+
+        async with signup_lock:
+            if event.ended:
+                await interaction.response.send_message("Zakończonego contentu nie można edytować.", ephemeral=True)
+                return
+            backup = (event.title, event.footer, list(event.roles), dict(event.signups), dict(event.signup_names))
+            removed = [uid for uid, number in event.signups.items() if number > len(roles)]
+            event.title = title
+            event.footer = self.footer_input.value.strip()
+            event.roles = roles
+            for uid in removed:
+                event.signups.pop(uid, None)
+                event.signup_names.pop(uid, None)
+            try:
+                await asyncio.to_thread(_save_event_state, event)
+            except sqlite3.Error as error:
+                event.title, event.footer, event.roles, event.signups, event.signup_names = backup
+                await report_error(error, "event:save_edit")
+                await interaction.response.send_message("Nie udało się zapisać zmian.", ephemeral=True)
+                return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await update_event_message(event)
+        except discord.HTTPException as exc:
+            await report_error(exc, "event:edit")
+            await interaction.followup.send("Discord zwrócił błąd podczas edycji contentu.", ephemeral=True)
+            return
+        thread = await get_event_thread(event)
+        if thread:
+            notice = f"✏️ Content edytowany przez {interaction.user.mention}."
+            if removed:
+                notice += " Usunięto zapisy z miejsc, których już nie ma: " + ", ".join(f"<@{uid}>" for uid in removed) + "."
+            try:
+                await thread.send(notice, allowed_mentions=discord.AllowedMentions(users=[discord.Object(uid) for uid in removed]))
+            except discord.HTTPException as exc:
+                await report_error(exc, "event:edit_notice")
+        await interaction.followup.send("Zapisano zmiany.", ephemeral=True)
 
 
 # ── Formularz tworzenia eventu i wybór szablonu ──────────────────────────────
@@ -1959,7 +1919,7 @@ class EventModal(ErrorReportingModal):
             return
         if not self.templates_enabled and re.search(r"\bzvz\b", title, flags=re.IGNORECASE):
             await interaction.response.send_message(
-                "Contenty ZvZ twórz komendą `/event`.", ephemeral=False
+                "Contenty ZvZ twórz komendą `/cta`.", ephemeral=False
             )
             return
 
@@ -2003,7 +1963,7 @@ class EventModal(ErrorReportingModal):
             author_id=self.author_id,
             roles=roles,
             allow_settlement=self.templates_enabled,
-            # /event zawsze trafia do historii ZvZ po zakończeniu.
+            # /cta zawsze trafia do historii ZvZ po zakończeniu.
             is_zvz=self.templates_enabled,
         )
 
@@ -2082,12 +2042,15 @@ class EventModal(ErrorReportingModal):
 
 
 # ── Komendy slash ────────────────────────────────────────────────────────────
-@bot.tree.command(name="event", description="Otwórz formularz tworzenia party/eventu")
+@bot.tree.command(name="cta", description="Otwórz formularz tworzenia party/eventu")
 async def event_command(interaction: discord.Interaction) -> None:
     if interaction.guild is None:
         await interaction.response.send_message(
             "Tej komendy można użyć tylko na serwerze.", ephemeral=False
         )
+        return
+    if not has_restricted_command_access(interaction):
+        await interaction.response.send_message(RESTRICTED_COMMAND_DENIED, ephemeral=True)
         return
     await interaction.response.send_modal(
         EventModal(author_id=interaction.user.id, guild_id=interaction.guild.id)
@@ -2111,6 +2074,61 @@ async def content_command(interaction: discord.Interaction) -> None:
     )
 
 
+def build_restart_embed(kiedy: str, powod: str | None) -> discord.Embed:
+    embed = discord.Embed(title="Planowany restart bota", color=discord.Color.orange())
+    embed.description = f"Restart Mangowego bota planowany jest **{discord.utils.escape_markdown(kiedy)}**."
+    if powod and powod.strip():
+        embed.add_field(name="Powód", value=discord.utils.escape_markdown(powod.strip()), inline=False)
+    return embed
+
+
+async def get_restart_notice_channel() -> discord.TextChannel | discord.Thread | None:
+    channel = bot.get_channel(RESTART_NOTICE_CHANNEL_ID)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(RESTART_NOTICE_CHANNEL_ID)
+        except discord.HTTPException:
+            channel = None
+    return channel if isinstance(channel, (discord.TextChannel, discord.Thread)) else None
+
+
+RESTART_DM_PREFIX = "restart"
+
+
+async def handle_restart_dm(message: discord.Message) -> bool:
+    """Anonimowa zapowiedź z prywatnej wiadomości do bota:
+    "restart <kiedy>" albo "restart <kiedy> | <powód>". Zwraca True, gdy obsłużono."""
+    if message.author.id != RESTART_ANNOUNCER_ID:
+        return False
+    content = message.content.strip()
+    if not content.casefold().startswith(RESTART_DM_PREFIX):
+        return False
+    rest = content[len(RESTART_DM_PREFIX):].strip()
+    kiedy, _, powod = (part.strip() for part in rest.partition("|"))
+    if not kiedy:
+        await message.reply(
+            "Użycie: `restart <kiedy>` albo `restart <kiedy> | <powód>`\n"
+            "Np. `restart dziś o 20:00 UTC | aktualizacja bota`",
+            mention_author=False,
+        )
+        return True
+    if len(kiedy) > 150 or len(powod) > 500:
+        await message.reply("Za długo: „kiedy” max 150 znaków, powód max 500.", mention_author=False)
+        return True
+    channel = await get_restart_notice_channel()
+    if channel is None:
+        await message.reply("Nie mogę znaleźć kanału powiadomień.", mention_author=False)
+        return True
+    try:
+        await channel.send(embed=build_restart_embed(kiedy, powod or None), allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        await report_error(error, "restart:dm_announcement")
+        await message.reply("Nie udało się wysłać zapowiedzi. Sprawdź uprawnienia bota na kanale.", mention_author=False)
+        return True
+    await message.reply(f"Zapowiedź wysłana anonimowo na <#{channel.id}>.", mention_author=False)
+    return True
+
+
 @bot.tree.command(name="restart-info", description="Opublikuj zapowiedź planowanego restartu")
 @app_commands.guild_only()
 @app_commands.describe(kiedy="Np. dziś o 20:00 UTC lub za 10 minut", powod="Opcjonalny powód restartu")
@@ -2120,26 +2138,18 @@ async def restart_info(
     powod: app_commands.Range[str, 1, 500] | None = None,
 ) -> None:
     if interaction.user.id != RESTART_ANNOUNCER_ID:
-        await interaction.response.send_message("Ta komenda jest dostępna tylko dla właściciela powiadomień.")
+        await interaction.response.send_message("Ta komenda jest dostępna tylko dla właściciela powiadomień.", ephemeral=True)
         return
     if interaction.guild is None:
         await interaction.response.send_message("Użyj komendy na serwerze.")
         return
 
-    embed = discord.Embed(title="Planowany restart bota", color=discord.Color.orange())
-    embed.description = f"Restart Mangowego bota planowany jest **{discord.utils.escape_markdown(kiedy)}**."
-    if powod and powod.strip():
-        embed.add_field(name="Powód", value=discord.utils.escape_markdown(powod.strip()), inline=False)
+    embed = build_restart_embed(kiedy, powod)
     mentions = discord.AllowedMentions.none()
 
     # Zapowiedzi trafiają wyłącznie na skonfigurowany kanał.
-    channel = bot.get_channel(RESTART_NOTICE_CHANNEL_ID)
-    if channel is None:
-        try:
-            channel = await bot.fetch_channel(RESTART_NOTICE_CHANNEL_ID)
-        except discord.HTTPException:
-            channel = None
-    if not isinstance(channel, (discord.TextChannel, discord.Thread)) or channel.guild.id != interaction.guild.id:
+    channel = await get_restart_notice_channel()
+    if channel is None or channel.guild.id != interaction.guild.id:
         await interaction.response.send_message("Nie mogę znaleźć kanału powiadomień na tym serwerze.")
         return
 
@@ -2156,11 +2166,110 @@ async def restart_info(
     await interaction.followup.send(f"Zapowiedź wysłana na <#{channel.id}>.", allowed_mentions=mentions)
 
 
+async def set_owner_full_access(enabled: bool) -> str:
+    """Zapisuje stan pełnego dostępu i ogłasza go na kanale restartów. Zwraca opis wyniku."""
+    global OWNER_FULL_ACCESS
+    try:
+        await asyncio.to_thread(_save_owner_full_access, enabled)
+    except sqlite3.Error as error:
+        await report_error(error, "owner_access:save")
+        return "Nie udało się zapisać ustawienia."
+    OWNER_FULL_ACCESS = enabled
+    state = "włączony" if enabled else "wyłączony"
+    now = int(time.time())
+    embed = discord.Embed(
+        title="Pełny dostęp właściciela",
+        description=(
+            f"Pełny dostęp do wszystkich komend został **{state}** <t:{now}:F> (<t:{now}:R>)."
+        ),
+        color=discord.Color.orange() if enabled else discord.Color.blurple(),
+    )
+    channel = await get_restart_notice_channel()
+    if channel is None:
+        return f"Pełny dostęp {state}. Nie mogę znaleźć kanału powiadomień."
+    try:
+        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        await report_error(error, "owner_access:notice")
+        return f"Pełny dostęp {state}. Nie udało się wysłać informacji na kanał powiadomień."
+    return f"Pełny dostęp {state}. Informacja wysłana na <#{channel.id}>."
+
+
+SUGGESTION_COOLDOWN_SECONDS = 60
+_suggestion_last_sent: dict[int, float] = {}
+
+
+async def handle_suggestion_dm(message: discord.Message) -> None:
+    """Propozycja od użytkownika na PV: potwierdza odbiór i przekazuje ją właścicielowi."""
+    if message.author.id == RESTART_ANNOUNCER_ID:
+        return
+    text = message.content.strip()
+    attachments = [attachment.url for attachment in message.attachments]
+    if not text and not attachments:
+        return
+    now = time.monotonic()
+    last = _suggestion_last_sent.get(message.author.id)
+    if last is not None and now - last < SUGGESTION_COOLDOWN_SECONDS:
+        wait = int(SUGGESTION_COOLDOWN_SECONDS - (now - last)) + 1
+        await message.reply(f"Następną propozycję możesz wysłać za {wait} s.", mention_author=False)
+        return
+    if len(text) > 1500:
+        await message.reply("Propozycja jest za długa (max 1500 znaków).", mention_author=False)
+        return
+    embed = discord.Embed(
+        title="💡 Propozycja dotycząca bota",
+        description=discord.utils.escape_mentions(text) or "*(bez treści)*",
+        color=discord.Color.gold(),
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.set_author(name=f"{message.author} ({message.author.id})", icon_url=message.author.display_avatar.url)
+    if attachments:
+        embed.add_field(name="Załączniki", value="\n".join(attachments)[:1024], inline=False)
+    try:
+        owner = bot.get_user(RESTART_ANNOUNCER_ID) or await bot.fetch_user(RESTART_ANNOUNCER_ID)
+        await owner.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        await report_error(error, "suggestion:forward")
+        await message.reply("Nie udało się przekazać propozycji. Spróbuj później.", mention_author=False)
+        return
+    _suggestion_last_sent[message.author.id] = now
+    await message.reply("Dzięki! Twoja propozycja została przekazana autorowi bota.", mention_author=False)
+
+
+OWNER_ACCESS_DM_PREFIXES = ("dostęp", "dostep")
+
+
+async def handle_owner_access_dm(message: discord.Message) -> bool:
+    """Prywatna wiadomość od właściciela: "dostęp włącz", "dostęp wyłącz" albo "dostęp" (stan).
+    Zwraca True, gdy obsłużono."""
+    if message.author.id != RESTART_ANNOUNCER_ID:
+        return False
+    content = message.content.strip()
+    lowered = content.casefold()
+    prefix = next((p for p in OWNER_ACCESS_DM_PREFIXES if lowered.startswith(p)), None)
+    if prefix is None:
+        return False
+    action = lowered[len(prefix):].strip()
+    if action in ("włącz", "wlacz", "on"):
+        await message.reply(await set_owner_full_access(True), mention_author=False)
+    elif action in ("wyłącz", "wylacz", "off"):
+        await message.reply(await set_owner_full_access(False), mention_author=False)
+    elif not action:
+        state = "włączony" if OWNER_FULL_ACCESS else "wyłączony"
+        await message.reply(
+            f"Pełny dostęp jest teraz **{state}**.\nUżycie: `dostęp włącz` albo `dostęp wyłącz`",
+            mention_author=False,
+        )
+    else:
+        await message.reply("Użycie: `dostęp włącz`, `dostęp wyłącz` albo `dostęp` (stan).", mention_author=False)
+    return True
+
+
 @bot.tree.command(name="bal", description="Sprawdź saldo silvera na tym serwerze")
-@app_commands.describe(nick="Opcjonalnie wybierz członka serwera, którego saldo sprawdzasz")
+@app_commands.describe(nick="Wybierz gracza albo wklej jego ID (także osoby, której nie ma już na serwerze)")
 async def balance_command(
     interaction: discord.Interaction,
-    nick: discord.Member | None = None,
+    nick: discord.User | None = None,
 ) -> None:
     """Każdy członek serwera może prywatnie sprawdzić saldo swoje lub wybranej osoby."""
     if interaction.guild is None:
@@ -2193,14 +2302,14 @@ def can_manage_balances(interaction: discord.Interaction) -> bool:
     if interaction.guild is None:
         return False
     member = interaction.user
-    if member.id == ERROR_RECIPIENT_ID or member.guild_permissions.manage_guild:
+    if member.guild_permissions.manage_guild or owner_has_full_access(member.id):
         return True
     return any(role.id in EVENT_MANAGER_ROLE_IDS for role in member.roles)
 
 
 async def change_balance_manually(
     interaction: discord.Interaction,
-    target: discord.Member,
+    target: discord.User,
     amount: int,
     note: str | None,
     *,
@@ -2209,10 +2318,8 @@ async def change_balance_manually(
     if interaction.guild is None:
         await interaction.response.send_message("Tej komendy można użyć na serwerze.", ephemeral=False)
         return
-    if not can_manage_balances(interaction):
-        await interaction.response.send_message(
-            "Tę komendę może użyć administrator lub skonfigurowana ranga.", ephemeral=False
-        )
+    if not has_restricted_command_access(interaction):
+        await interaction.response.send_message(RESTRICTED_COMMAND_DENIED, ephemeral=True)
         return
     if amount <= 0 or amount > 1_000_000_000_000:
         await interaction.response.send_message(
@@ -2263,13 +2370,13 @@ async def change_balance_manually(
 
 @bot.tree.command(name="bal-dodaj", description="Dodaj silvera do salda gracza")
 @app_commands.describe(
-    gracz="Wybierz gracza",
+    gracz="Wybierz gracza albo wklej jego ID (także osoby, której nie ma już na serwerze)",
     kwota="Dodatnia liczba silvera do dodania",
     opis="Za co dodajesz kwotę, np. wypłata lootu",
 )
 async def balance_add_command(
     interaction: discord.Interaction,
-    gracz: discord.Member,
+    gracz: discord.User,
     kwota: int,
     opis: str | None = None,
 ) -> None:
@@ -2278,13 +2385,13 @@ async def balance_add_command(
 
 @bot.tree.command(name="bal-odejmij", description="Odejmij silvera od salda gracza")
 @app_commands.describe(
-    gracz="Wybierz gracza",
+    gracz="Wybierz gracza albo wklej jego ID (także osoby, której nie ma już na serwerze)",
     kwota="Dodatnia liczba silvera do odjęcia",
     opis="Powód potrącenia",
 )
 async def balance_remove_command(
     interaction: discord.Interaction,
-    gracz: discord.Member,
+    gracz: discord.User,
     kwota: int,
     opis: str | None = None,
 ) -> None:
@@ -2356,7 +2463,11 @@ async def pay_command(
 
 def can_view_balance_reports(interaction: discord.Interaction) -> bool:
     """Raporty są dostępne tylko rangom wpisanym w BALANCE_REPORT_ROLE_IDS."""
-    if interaction.guild is None or not BALANCE_REPORT_ROLE_IDS:
+    if interaction.guild is None:
+        return False
+    if owner_has_full_access(interaction.user.id):
+        return True
+    if not BALANCE_REPORT_ROLE_IDS:
         return False
     return any(role.id in BALANCE_REPORT_ROLE_IDS for role in interaction.user.roles)
 
@@ -2503,7 +2614,7 @@ class OfficerReportsView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if can_view_balance_reports(interaction):
             return True
-        await interaction.response.send_message("Panel raportów jest dostępny tylko dla uprawnionych rang.", ephemeral=False)
+        await interaction.response.send_message("Panel raportów jest dostępny tylko dla uprawnionych rang.", ephemeral=True)
         return False
 
     async def go_older(self, interaction: discord.Interaction) -> None:
@@ -2654,10 +2765,8 @@ async def balance_reports_command(interaction: discord.Interaction) -> None:
     if interaction.guild is None:
         await interaction.response.send_message("Tej komendy można użyć na serwerze.", ephemeral=False)
         return
-    if not can_view_balance_reports(interaction):
-        await interaction.response.send_message(
-            "Raporty są dostępne wyłącznie dla rang oficerskich.", ephemeral=False
-        )
+    if not has_restricted_command_access(interaction):
+        await interaction.response.send_message(RESTRICTED_COMMAND_DENIED, ephemeral=True)
         return
     now = int(time.time())
     current_period = _fortnight_index(now)
@@ -2727,12 +2836,17 @@ class ZvzHistoryView(discord.ui.View):
         )
         self.period_button.callback = self.toggle_period
         self.add_item(self.period_button)
+        self.test_button = discord.ui.Button(
+            custom_id="mangowy:zvz:test", label="Podgląd testowy", style=discord.ButtonStyle.success, row=2
+        )
+        self.test_button.callback = self.show_test_preview
+        self.add_item(self.test_button)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if can_view_zvz_history(interaction):
             return True
         await interaction.response.send_message(
-            "Historia ZvZ jest dostępna tylko dla uprawnionych rang.", ephemeral=False
+            "Historia ZvZ jest dostępna tylko dla uprawnionych rang.", ephemeral=True
         )
         return False
 
@@ -2746,6 +2860,7 @@ class ZvzHistoryView(discord.ui.View):
                 _get_zvz_cta_counts, self.guild.id, self.player_id,
                 self.PAGE_SIZE, self.page * self.PAGE_SIZE, self.recent_only,
             )
+            total_cta = await asyncio.to_thread(_count_zvz_total_cta, self.guild.id, self.recent_only)
         except sqlite3.Error as error:
             await report_error(error, "zvz:history_load")
             return discord.Embed(
@@ -2757,15 +2872,15 @@ class ZvzHistoryView(discord.ui.View):
         page_count = max(1, (total + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
         self.previous_button.disabled = self.page <= 0
         self.next_button.disabled = self.page >= page_count - 1
-        self.period_button.label = "Cała historia" if self.recent_only else "Ostatnie 14 dni"
+        self.period_button.label = "Cała historia" if self.recent_only else "Ostatnie 7 dni"
         if self.player_id is not None and not rows:
-            description = f"<@{self.player_id}> · **0 CTA** · ostatnia obecność: brak"
+            description = f"<@{self.player_id}> · **0 CTA** (0%) · no-show: 0 · spóźnienia: 0 · ostatnia obecność: brak"
         elif not rows:
-            description = "Brak obecności w ostatnich 14 dniach." if self.recent_only else "Brak zapisów na zakończone CTA."
+            description = "Brak obecności w ostatnich 7 dniach." if self.recent_only else "Brak zapisów na zakończone CTA."
         else:
             description = "\n".join(
-                f"<@{uid}> · **{count} CTA** · ostatnia obecność: {last_date}"
-                for uid, count, last_date in rows
+                f"<@{uid}> · **{count} CTA** ({round(count * 100 / total_cta) if total_cta else 0}%) · no-show: {no_show} · spóźnienia: {late} · ostatnia obecność: {last_date}"
+                for uid, count, last_date, no_show, late in rows
             )
 
         selected = (
@@ -2779,7 +2894,7 @@ class ZvzHistoryView(discord.ui.View):
         )
         embed.set_footer(
             text=(
-                f"{'Ostatnie 14 dni' if self.recent_only else 'Cała historia'} · {selected} · graczy: {total} · strona {self.page + 1}/{page_count}"
+                f"{'Ostatnie 7 dni' if self.recent_only else 'Cała historia'} · {selected} · CTA: {total_cta} · graczy: {total} · strona {self.page + 1}/{page_count}"
             )
         )
         return embed
@@ -2796,6 +2911,39 @@ class ZvzHistoryView(discord.ui.View):
         self.player_id = None
         self.page = 0
         await self.update(interaction)
+
+    async def show_test_preview(self, interaction: discord.Interaction) -> None:
+        """Przykładowe zestawienie na losowych danych; nic nie zapisuje w bazie."""
+        rng = random.SystemRandom()
+        members = [member for member in self.guild.members if not member.bot]
+        rng.shuffle(members)
+        total_cta = rng.randint(4, 12)
+        player_ids = [member.id for member in members[:self.PAGE_SIZE]]
+        player_ids += [900000000000000000 + index for index in range(1, self.PAGE_SIZE - len(player_ids) + 1)]
+        now = int(time.time())
+        rows = sorted(
+            (
+                (uid, rng.randint(1, total_cta),
+                 datetime.fromtimestamp(rng.randint(now - 7 * 86400, now), timezone.utc).strftime("%d.%m.%Y"))
+                for uid in player_ids
+            ),
+            key=lambda row: (-row[1], row[0]),
+        )
+        embed = discord.Embed(
+            title="⚔️ CTA · ZvZ",
+            description="\n".join(
+                f"<@{uid}> · **{count} CTA** ({round(count * 100 / total_cta)}%) · no-show: {rng.randint(0, total_cta - count)} · spóźnienia: {rng.randint(0, count)} · ostatnia obecność: {last_date}"
+                for uid, count, last_date in rows
+            ),
+            color=discord.Color.orange(),
+        )
+        embed.set_footer(text=f"TEST · Ostatnie 7 dni · Wszyscy gracze · CTA: {total_cta} · graczy: {len(rows)} · strona 1/1")
+        await interaction.response.send_message(
+            content="Przykładowe zestawienie testowe. Dane są losowe i nie zmieniają prawdziwej historii ZvZ.",
+            embed=embed,
+            ephemeral=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     async def toggle_period(self, interaction: discord.Interaction) -> None:
         self.recent_only = not self.recent_only
@@ -2817,10 +2965,8 @@ async def zvz_history_command(interaction: discord.Interaction) -> None:
             "Tej komendy można użyć na serwerze.", ephemeral=False
         )
         return
-    if not can_view_zvz_history(interaction):
-        await interaction.response.send_message(
-            "Historia ZvZ jest dostępna wyłącznie dla uprawnionych rang.", ephemeral=False
-        )
+    if not has_restricted_command_access(interaction):
+        await interaction.response.send_message(RESTRICTED_COMMAND_DENIED, ephemeral=True)
         return
     view = ZvzHistoryView(interaction.guild)
     await interaction.response.send_message(
@@ -2832,17 +2978,94 @@ async def zvz_history_command(interaction: discord.Interaction) -> None:
     _save_history_panel(view, (await interaction.original_response()).id)
 
 
+# Progi Disarray: poziom -> maksymalna liczba graczy sojuszu w regionie dla tego poziomu.
+# Poziomy 1-60 wg tabeli progów (wersja gry 22.090.1, albionzvz.com/disarray).
+# Battle mounty (od Radiant Wilds, 04.2026) mogą podbić poziom ponad wynik z samej liczby graczy.
+DISARRAY_MAX_PLAYERS: tuple[int, ...] = (
+    20,  # poziom 0: bez Disarray
+    21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36, 38, 40, 43, 45, 47,
+    48, 50, 53, 55, 57, 60, 63, 66, 69, 73, 78, 82, 88, 94, 98, 102, 107, 113, 118, 125,
+    132, 140, 147, 153, 159, 166, 174, 182, 191, 199, 206, 214, 222, 231, 241, 251, 263, 275, 289, 304,
+)
+DISARRAY_KNOWN_MAX_LEVEL = len(DISARRAY_MAX_PLAYERS) - 1
+
+
+def disarray_players_for_level(level: int) -> tuple[int, int] | None:
+    """Zakres liczby graczy dla poziomu Disarray albo None, gdy brak danych."""
+    if level < 1 or level > DISARRAY_KNOWN_MAX_LEVEL:
+        return None
+    return DISARRAY_MAX_PLAYERS[level - 1] + 1, DISARRAY_MAX_PLAYERS[level]
+
+
+def disarray_level_for_players(players: int) -> int | None:
+    """Poziom Disarray dla liczby graczy albo None powyżej znanej tabeli."""
+    for level, max_players in enumerate(DISARRAY_MAX_PLAYERS):
+        if players <= max_players:
+            return level
+    return None
+
+
+@bot.tree.command(name="dis", description="Przelicz poziom Disarray na liczbę graczy (albo odwrotnie)")
+@app_commands.describe(
+    poziom="Poziom Disarray widoczny w grze (1-99)",
+    gracze="Albo podaj liczbę graczy, żeby zobaczyć poziom Disarray",
+)
+async def disarray_command(
+    interaction: discord.Interaction,
+    poziom: app_commands.Range[int, 1, 99] | None = None,
+    gracze: app_commands.Range[int, 1, 1000] | None = None,
+) -> None:
+    if (poziom is None) == (gracze is None):
+        await interaction.response.send_message(
+            "Podaj **poziom** Disarray albo liczbę **gracze** (jedno z dwóch).", ephemeral=True
+        )
+        return
+    embed = discord.Embed(title="⚔️ Disarray", color=discord.Color.orange())
+    if poziom is not None:
+        players = disarray_players_for_level(poziom)
+        embed.add_field(name="Poziom", value=f"**{poziom}**", inline=True)
+        if players is None:
+            value = f"ponad **{DISARRAY_MAX_PLAYERS[-1]}** graczy"
+        elif players[0] == players[1]:
+            value = f"**{players[0]}** graczy"
+        else:
+            value = f"**{players[0]}–{players[1]}** graczy"
+        embed.add_field(name="Liczba graczy", value=value, inline=True)
+        embed.add_field(
+            name="Uwaga",
+            value="Battle mounty dodają poziomy, więc graczy może być mniej niż wynika z tabeli.",
+            inline=False,
+        )
+    else:
+        level = disarray_level_for_players(gracze)
+        embed.add_field(name="Gracze", value=f"**{gracze}**", inline=True)
+        if level is None:
+            value = f"ponad **{DISARRAY_KNOWN_MAX_LEVEL}**"
+        elif level == 0:
+            value = "brak (do 20 graczy)"
+        else:
+            value = f"**{level}**"
+        embed.add_field(name="Poziom Disarray", value=value, inline=True)
+        embed.add_field(
+            name="Uwaga",
+            value="Bez battle mountów: każdy punkt mountów ponad 15 dodaje +1 poziom.",
+            inline=False,
+        )
+    embed.set_footer(text="Kara = różnica poziomów Disarray między walczącymi stronami (w %).")
+    await interaction.response.send_message(embed=embed, ephemeral=False)
+
+
 obiekty = app_commands.Group(
     name="obiekty",
     description="Dodawaj i przeglądaj czasowe wpisy gildii",
 )
 
 
-@obiekty.command(name="dodaj", description="Dodaj wpis z obowiązkową mapą Black Zone i czasem wygaśnięcia UTC")
+@obiekty.command(name="dodaj", description="Dodaj wpis z obowiązkową mapą i czasem wygaśnięcia UTC")
 @app_commands.guild_only()
 @app_commands.describe(
     nazwa="Np. Witułka 8.4",
-    mapa="Wybierz mapę Black Zone z podpowiedzi",
+    mapa="Wpisz nazwę mapy",
     czas_utc="Ile zostało, np. 2m 15s, albo data UTC: 2026-12-17 20:30",
 )
 async def obiekt_dodaj(
@@ -2863,13 +3086,10 @@ async def obiekt_dodaj(
 
     map_name = " ".join(mapa.split())
     if not map_name:
-        await interaction.response.send_message("Wybierz mapę Black Zone. Mapa jest wymagana.", ephemeral=False)
+        await interaction.response.send_message("Wpisz nazwę mapy. Mapa jest wymagana.", ephemeral=False)
         return
     if len(map_name) > 100:
         await interaction.response.send_message("Nazwa mapy może mieć maksymalnie 100 znaków.", ephemeral=False)
-        return
-    if map_name.casefold() not in {name.casefold() for name in ALBION_MAPS}:
-        await interaction.response.send_message("Wybierz mapę z podpowiedzi. Przyjmujemy wyłącznie mapy Black Zone.", ephemeral=False)
         return
     try:
         # Przyjmujemy ręczny czas do wygaśnięcia albo konkretny termin UTC.
@@ -2962,24 +3182,6 @@ async def objective_name_autocomplete(
     return [app_commands.Choice(name=name, value=name) for name in choices[:25]]
 
 
-@obiekt_dodaj.autocomplete("mapa")
-async def albion_map_autocomplete(
-    interaction: discord.Interaction, current: str
-) -> list[app_commands.Choice[str]]:
-    """Podpowiada wyłącznie nazwy map ze stref Black Zone."""
-    query = current.casefold().strip()
-    if not query:
-        matches = list(ALBION_MAPS[:25])
-    else:
-        starts = [name for name in ALBION_MAPS if name.casefold().startswith(query)]
-        contains = [
-            name for name in ALBION_MAPS
-            if query in name.casefold() and name not in starts
-        ]
-        matches = (starts + contains)[:25]
-    return [app_commands.Choice(name=name, value=name) for name in matches]
-
-
 def format_objective_countdown(expires_at: int, now: int) -> str:
     """Formatuje czas pozostały w dniach oraz HH:MM:SS."""
     remaining = max(0, expires_at - now)
@@ -3023,6 +3225,24 @@ def build_objective_list_message(
 
 
 objective_panel_locks: dict[tuple[int, int], asyncio.Lock] = {}
+# Kanały ze spisem obiektów: (guild_id, channel_id). Spis jest zawsze na dole kanału.
+objective_panel_channels: dict[int, int] = {}
+_objective_bump_tasks: dict[int, asyncio.Task] = {}
+OBJECTIVE_BUMP_DELAY_SECONDS = 5
+
+
+def schedule_objective_panel_bump(guild_id: int, channel_id: int) -> None:
+    """Po nowej wiadomości w kanale przenosi spis na dół (z krótkim opóźnieniem, by nie spamować)."""
+    task = _objective_bump_tasks.get(channel_id)
+    if task is not None and not task.done():
+        return
+
+    async def bump() -> None:
+        await asyncio.sleep(OBJECTIVE_BUMP_DELAY_SECONDS)
+        _objective_bump_tasks.pop(channel_id, None)
+        await refresh_objective_list_message(guild_id, channel_id)
+
+    _objective_bump_tasks[channel_id] = asyncio.create_task(bump())
 
 
 async def refresh_objective_list_message(guild_id: int, channel_id: int) -> None:
@@ -3051,6 +3271,19 @@ async def refresh_objective_list_message(guild_id: int, channel_id: int) -> None
             except (discord.Forbidden, discord.HTTPException) as error:
                 await report_error(error, "objectives:list_panel_fetch")
                 return
+        objective_panel_channels[channel_id] = guild_id
+
+        # Spis ma być zawsze ostatnią wiadomością w kanale: jeśli coś jest pod nim, wysyłamy go od nowa.
+        last_message_id = getattr(channel, "last_message_id", None)
+        if message is not None and last_message_id is not None and last_message_id != message.id:
+            try:
+                await message.delete()
+            except discord.NotFound:
+                pass
+            except (discord.Forbidden, discord.HTTPException) as error:
+                await report_error(error, "objectives:list_panel_move")
+            else:
+                message = None
 
         try:
             if message is None:
@@ -3159,7 +3392,7 @@ async def handle_manager_signup(message: discord.Message, event: EventData, cont
         return False
 
     author = message.author
-    if not (author.id == event.author_id or any(
+    if not (author.id == event.author_id or owner_has_full_access(author.id) or any(
         role.id in EVENT_MANAGER_ROLE_IDS for role in getattr(author, "roles", ())
     )):
         return True
@@ -3216,6 +3449,23 @@ async def handle_manager_signup(message: discord.Message, event: EventData, cont
 async def on_message(message: discord.Message) -> None:
     if message.author.bot:
         return
+    # Prywatna wiadomość do bota od właściciela: anonimowa zapowiedź restartu.
+    if message.guild is None and await handle_restart_dm(message):
+        return
+    # Prywatna wiadomość do bota od właściciela: włączanie/wyłączanie pełnego dostępu.
+    if message.guild is None and await handle_owner_access_dm(message):
+        return
+    # Komendy tekstowe po wzmiance bota (np. "@Mangowy bot sync").
+    if bot.user is not None and message.content.startswith((f"<@{bot.user.id}>", f"<@!{bot.user.id}>")):
+        await bot.process_commands(message)
+        return
+    # Prywatna wiadomość od innych osób: propozycja dotycząca bota.
+    if message.guild is None:
+        await handle_suggestion_dm(message)
+        return
+    # Spis obiektów zawsze na dole kanału.
+    if message.guild is not None and message.channel.id in objective_panel_channels:
+        schedule_objective_panel_bump(message.guild.id, message.channel.id)
     # Odczytujemy numery ról wpisywane w wątkach zapisów.
     if not isinstance(message.channel, discord.Thread):
         return
@@ -3243,6 +3493,7 @@ async def on_message(message: discord.Message) -> None:
             event.signup_names.pop(message.author.id, None)
             if not await persist_signup(event, old_signups, old_names, message.channel):
                 return
+            note_cta_withdrawal(event, message.author.id)
             try:
                 await update_event_message(event)
                 await message.add_reaction("✅")
@@ -3283,11 +3534,34 @@ async def on_message(message: discord.Message) -> None:
 # ── Odtwarzacz muzyki ────────────────────────────────────────────────────────
 
 YOUTUBE_COOKIES_FILE = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
+class _YtdlLogger:
+    """Ukrywa obsłużone błędy braku pełnej wersji utworu (podgląd SoundCloud Go+)."""
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        if "requested format is not available" not in str(msg).casefold():
+            print(msg, file=sys.stderr)
+
+
+# Zapasowy format, gdy źródło ma wyłącznie podgląd.
+YTDL_FALLBACK_FORMAT = "bestaudio/best"
 YTDL_OPTIONS = {
-    "format": "bestaudio/best",
+    # Pomijamy 30-sekundowe podglądy SoundCloud i wolimy zwykły HTTP od HLS (m3u8).
+    "format": (
+        "bestaudio[format_id!*=preview][protocol^=http]"
+        "/bestaudio[format_id!*=preview]/best[format_id!*=preview]"
+    ),
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
+    "logger": _YtdlLogger(),
     # Domyślne wyszukiwanie SoundCloud, tak jak w bot2.
     "default_search": "scsearch1",
 }
@@ -3319,10 +3593,32 @@ elif YOUTUBE_COOKIES_FILE:
 else:
     print("[MUSIC] Brak cookies YouTube; wyszukiwanie YouTube może być blokowane na hostingu.")
 
+def _ffmpeg_reconnect_options() -> str:
+    """Dodaje opcje ponownego łączenia, które obsługuje FFmpeg na hostingu."""
+    options = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+    try:
+        help_text = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-h", "protocol=http"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return options
+    if "reconnect_on_network_error" in help_text:
+        options += " -reconnect_on_network_error 1"
+    if "reconnect_on_http_error" in help_text:
+        options += " -reconnect_on_http_error 4xx,5xx"
+    return options
+
+
 FFMPEG_OPTIONS = {
-    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+    "before_options": _ffmpeg_reconnect_options(),
     "options": "-vn",
 }
+# Ile sekund przed końcem utworu uznajemy przerwanie za urwany strumień.
+MUSIC_RESUME_MARGIN_SECONDS = 15
+MUSIC_RESUME_MAX_ATTEMPTS = 2
+# Krótkie komunikaty modułu muzycznego znikają po tym czasie.
+MUSIC_NOTICE_DELETE_AFTER = 30
 DIRECT_AUDIO_EXTENSIONS = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac", ".m3u8", ".aacp")
 music_states = {}
 
@@ -3351,13 +3647,13 @@ def _save_music_state(guild_id: int) -> None:
         "text_channel_id": getattr(channel, "id", None),
         "voice_channel_id": state["voice_channel_id"], "paused": state["paused"],
     }
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("INSERT OR REPLACE INTO persistent_music (guild_id, payload) VALUES (?, ?)",
                            (guild_id, json.dumps(payload, ensure_ascii=False)))
 
 
 def _delete_music_state(guild_id: int) -> None:
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("DELETE FROM persistent_music WHERE guild_id = ?", (guild_id,))
 
 
@@ -3434,7 +3730,7 @@ async def audio_status(interaction: discord.Interaction):
 async def restore_saved_music() -> None:
     """Przywraca kolejkę; bieżący utwór zaczyna się od początku."""
     try:
-        with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+        with _db() as connection:
             rows = connection.execute("SELECT guild_id, payload FROM persistent_music").fetchall()
         for guild_id, payload in rows:
             try:
@@ -3529,6 +3825,99 @@ def read_music_playlist(query: str) -> list[dict]:
         return tracks
 
 
+def _spotify_track_entry(artists: str, title: str) -> dict | None:
+    artists = artists.strip(", ").strip()
+    title = title.strip()
+    if not title or not artists:
+        return None
+    return {"query": f"sc: {artists} - {title}", "requested_title": f"{artists} - {title}"}
+
+
+async def _spotify_playlist_from_api(session: aiohttp.ClientSession, playlist_id: str) -> list[dict] | None:
+    """Odczyt przez Web API. Zwraca None, gdy Spotify blokuje playlistę (403/404)
+    albo brak danych aplikacji, żeby można było spróbować publicznego podglądu."""
+    client_id = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
+    client_secret = os.getenv("SPOTIFY_CLIENT_SECRET", "").strip()
+    refresh_token = os.getenv("SPOTIFY_REFRESH_TOKEN", "").strip()
+    if not client_id or not client_secret:
+        return None
+    auth_data = {"grant_type": "client_credentials"}
+    if refresh_token:
+        auth_data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+    async with session.post(
+        "https://accounts.spotify.com/api/token",
+        data=auth_data,
+        headers={"Authorization": spotify_basic_auth_header(client_id, client_secret)},
+    ) as response:
+        if response.status != 200:
+            print(f"Spotify API: token odrzucony (HTTP {response.status}), używam publicznego podglądu.")
+            return None
+        token_data = await response.json()
+    token = token_data.get("access_token")
+    if not token:
+        return None
+
+    tracks = []
+    offset = 0
+    while True:
+        async with session.get(
+            f"https://api.spotify.com/v1/playlists/{playlist_id}/items",
+            params={"limit": 50, "offset": offset},
+            headers={"Authorization": f"Bearer {token}"},
+        ) as response:
+            if response.status in (403, 404):
+                # Tryb deweloperski Spotify (od 02.2026) pozwala czytać tylko własne playlisty.
+                return None
+            if response.status == 429:
+                raise RuntimeError("Spotify ograniczyło liczbę zapytań. Spróbuj ponownie później.")
+            if response.status != 200:
+                raise RuntimeError(f"Nie udało się odczytać playlisty Spotify (HTTP {response.status}).")
+            page = await response.json()
+        items = page.get("items") or []
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            track = entry.get("item") or entry.get("track")
+            if not isinstance(track, dict) or track.get("type") != "track" or track.get("is_local") or entry.get("is_local"):
+                continue
+            artists = ", ".join(str(a.get("name") or "") for a in track.get("artists", []) if isinstance(a, dict))
+            track_entry = _spotify_track_entry(artists, str(track.get("name") or ""))
+            if track_entry:
+                tracks.append(track_entry)
+        if not items or not page.get("next"):
+            break
+        offset += len(items)
+    return tracks
+
+
+async def _spotify_playlist_from_embed(session: aiohttp.ClientSession, playlist_id: str) -> list[dict] | None:
+    """Odczyt z publicznego odtwarzacza (embed) Spotify; bez kluczy API.
+    Spotify pokazuje tam ograniczoną liczbę utworów (zwykle do 100)."""
+    async with session.get(
+        f"https://open.spotify.com/embed/playlist/{playlist_id}",
+        headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"},
+    ) as response:
+        if response.status != 200:
+            return None
+        html = await response.text()
+    match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1))
+        entity = data["props"]["pageProps"]["state"]["data"]["entity"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    tracks = []
+    for item in entity.get("trackList") or []:
+        if not isinstance(item, dict) or item.get("entityType", "track") != "track":
+            continue
+        track_entry = _spotify_track_entry(str(item.get("subtitle") or ""), str(item.get("title") or ""))
+        if track_entry:
+            tracks.append(track_entry)
+    return tracks
+
+
 async def read_spotify_playlist(query: str) -> list[dict] | None:
     """Zwraca utwory playlisty Spotify lub None dla linku do innego elementu."""
     timeout = aiohttp.ClientTimeout(total=30)
@@ -3542,56 +3931,13 @@ async def read_spotify_playlist(query: str) -> list[dict] | None:
         match = re.search(r"/playlist/([A-Za-z0-9]+)(?:/|$)", parsed.path)
         if not match:
             return None
+        playlist_id = match.group(1)
 
-        client_id = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
-        client_secret = os.getenv("SPOTIFY_CLIENT_SECRET", "").strip()
-        refresh_token = os.getenv("SPOTIFY_REFRESH_TOKEN", "").strip()
-        if not client_id or not client_secret:
-            raise RuntimeError("Playlista Spotify wymaga ustawienia SPOTIFY_CLIENT_ID i SPOTIFY_CLIENT_SECRET na hostingu.")
-        auth_data = {"grant_type": "client_credentials"}
-        if refresh_token:
-            auth_data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
-        async with session.post(
-            "https://accounts.spotify.com/api/token",
-            data=auth_data,
-            auth=aiohttp.BasicAuth(client_id, client_secret),
-        ) as response:
-            if response.status != 200:
-                raise RuntimeError("Spotify odrzuciło dane aplikacji. Sprawdź ustawienia Spotify na hostingu.")
-            token_data = await response.json()
-        token = token_data.get("access_token")
-        if not token:
-            raise RuntimeError("Spotify nie zwróciło tokenu dostępu.")
-
-        tracks = []
-        offset = 0
-        while True:
-            async with session.get(
-                f"https://api.spotify.com/v1/playlists/{match.group(1)}/items",
-                params={"limit": 50, "offset": offset},
-                headers={"Authorization": f"Bearer {token}"},
-            ) as response:
-                if response.status in (403, 404):
-                    raise RuntimeError("Spotify nie udostępnia tej playlisty dla podanych danych dostępu.")
-                if response.status == 429:
-                    raise RuntimeError("Spotify ograniczyło liczbę zapytań. Spróbuj ponownie później.")
-                if response.status != 200:
-                    raise RuntimeError(f"Nie udało się odczytać playlisty Spotify (HTTP {response.status}).")
-                page = await response.json()
-            items = page.get("items") or []
-            for entry in items:
-                if not isinstance(entry, dict):
-                    continue
-                track = entry.get("item") or entry.get("track")
-                if not isinstance(track, dict) or track.get("type") != "track" or track.get("is_local") or entry.get("is_local"):
-                    continue
-                title = str(track.get("name") or "").strip()
-                artists = ", ".join(str(a.get("name") or "") for a in track.get("artists", []) if isinstance(a, dict)).strip(", ")
-                if title and artists:
-                    tracks.append({"query": f"sc: {artists} - {title}", "requested_title": f"{artists} - {title}"})
-            if not items or not page.get("next"):
-                break
-            offset += len(items)
+        tracks = await _spotify_playlist_from_api(session, playlist_id)
+        if tracks is None:
+            tracks = await _spotify_playlist_from_embed(session, playlist_id)
+        if tracks is None:
+            raise RuntimeError("Nie udało się odczytać tej playlisty Spotify. Upewnij się, że jest publiczna.")
         return tracks
 
 
@@ -3638,17 +3984,51 @@ def extract_audio(query):
         prefix = "ytsearch1:" if requested_provider == "YouTube" else "scsearch1:"
         source = f"{prefix}{normalized_query}"
 
-    def extract_one(source_query):
-        with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
-            result = ydl.extract_info(source_query, download=False)
+    def extract_one(source_query, allow_preview=True):
+        try:
+            with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
+                result = ydl.extract_info(source_query, download=False)
+        except yt_dlp.utils.DownloadError as error:
+            if not allow_preview or "requested format is not available" not in str(error).casefold():
+                raise
+            # Brak pełnej wersji: lepiej zagrać podgląd niż nic.
+            with yt_dlp.YoutubeDL({**YTDL_OPTIONS, "format": YTDL_FALLBACK_FORMAT}) as ydl:
+                result = ydl.extract_info(source_query, download=False)
         if isinstance(result, dict) and result.get("entries") is not None:
             result = next((entry for entry in result["entries"] if entry), None)
         if not isinstance(result, dict) or not result.get("url"):
             raise ValueError("Nie znaleziono odtwarzalnego audio.")
         return result
 
+    def extract_soundcloud_search(search_query):
+        # Utwory SoundCloud Go+ mają tylko 30-sekundowy podgląd, więc sprawdzamy kolejne wyniki.
+        options = {**YTDL_OPTIONS, "extract_flat": "in_playlist", "playlistend": 5}
+        with yt_dlp.YoutubeDL(options) as ydl:
+            result = ydl.extract_info(f"scsearch5:{search_query}", download=False)
+        entries = result.get("entries") or [] if isinstance(result, dict) else []
+        last_error = None
+        urls = []
+        for entry in entries:
+            url = entry.get("webpage_url") or entry.get("url") if isinstance(entry, dict) else None
+            if isinstance(url, str) and url.startswith(("https://", "http://")):
+                urls.append(url)
+        for url in urls:
+            try:
+                return extract_one(url, allow_preview=False)
+            except Exception as error:
+                last_error = error
+        if urls:
+            # Żaden wynik nie ma pełnej wersji: zagraj pierwszy, nawet jeśli to podgląd.
+            return extract_one(urls[0])
+        if last_error is not None:
+            raise last_error
+        raise ValueError("Nie znaleziono odtwarzalnego audio.")
+
     try:
-        info = extract_one(source)
+        if not is_url and requested_provider != "YouTube":
+            info = extract_soundcloud_search(normalized_query)
+        else:
+            info = extract_one(source)
     except Exception as error:
         # Normalize curly apostrophes from YouTube's localized anti-bot error.
         normalized_error = str(error).casefold().replace("’", "'")
@@ -3667,6 +4047,8 @@ def extract_audio(query):
         "title": info.get("title") or "Nieznany utwór",
         "provider": info.get("extractor_key") or requested_provider,
         "http_headers": info.get("http_headers") or {},
+        "duration": info.get("duration"),
+        "preview": "preview" in str(info.get("format_id") or "").casefold(),
     }
 
 
@@ -3730,7 +4112,7 @@ class MusicTrackSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction):
         view = self.view
         if interaction.user.id != view.requester_id:
-            await interaction.response.send_message("To wyszukiwanie rozpoczęła inna osoba.", ephemeral=False)
+            await interaction.response.send_message("To wyszukiwanie rozpoczęła inna osoba.", ephemeral=True)
             return
         await view.choose(interaction, int(self.values[0]))
 
@@ -3744,7 +4126,7 @@ class MusicTrackPageButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction):
         view = self.view
         if interaction.user.id != view.requester_id:
-            await interaction.response.send_message("To wyszukiwanie rozpoczęła inna osoba.", ephemeral=False)
+            await interaction.response.send_message("To wyszukiwanie rozpoczęła inna osoba.", ephemeral=True)
             return
         view.page += self.direction
         view.odswiez_komponenty()
@@ -3829,7 +4211,10 @@ async def dodaj_utwor_do_kolejki(guild_id: int, channel, requester_id: int, quer
     _save_music_state(guild_id)
     position = len(state["queue"]) + (1 if state["current"] else 0)
     if state["current"]:
-        await channel.send(f"🎵 Dodano do kolejki na miejsce **{position}**: **{nazwa or query}**")
+        await channel.send(
+            f"🎵 Dodano do kolejki na miejsce **{position}**: **{nazwa or query}**",
+            delete_after=MUSIC_NOTICE_DELETE_AFTER,
+        )
     await music_play_next(guild_id)
 
 
@@ -3893,9 +4278,11 @@ def music_bitrate_kbps(channel) -> int:
     return max(8, min(256, int(rate) // 1000)) if rate else 128
 
 
-def make_opus_source(source, headers=None, *, pipe=False, bitrate=128):
+def make_opus_source(source, headers=None, *, pipe=False, bitrate=128, start=0.0):
     """Przekazuje FFmpeg nagłówki potrzebne do odczytu strumienia."""
     before = "" if pipe else FFMPEG_OPTIONS["before_options"]
+    if not pipe and start > 0:
+        before = f"-ss {start:.2f} {before}"
     if not pipe and isinstance(source, str) and source.startswith(("https://", "http://")):
         allowed = {"user-agent", "referer", "origin", "accept", "accept-language", "cookie"}
         lines = []
@@ -3936,9 +4323,19 @@ def voice_block_reason(guild):
 
 async def announce_audio_start(guild_id, source, track, channel, announcement):
     await asyncio.to_thread(source.first_frame.wait, 8)
-    if source.frames and music_state(guild_id).get("current") is track and channel:
+    state = music_state(guild_id)
+    if source.frames and state.get("current") is track and channel:
         try:
-            await channel.send(announcement, allowed_mentions=discord.AllowedMentions.none())
+            # Na kanale zostaje tylko ostatnie „Teraz odtwarzam”.
+            previous = state.pop("now_playing_message", None)
+            if previous is not None:
+                try:
+                    await previous.delete()
+                except discord.HTTPException:
+                    pass
+            state["now_playing_message"] = await channel.send(
+                announcement, allowed_mentions=discord.AllowedMentions.none()
+            )
         except discord.HTTPException as error:
             await report_error(error, "music:announce")
 
@@ -4016,6 +4413,9 @@ async def finish_audio_test(guild_id, source, channel, error, voice, initial_cou
 @bot.tree.command(name="audio-test", description="Odtwórz krótki ton i sprawdź przesyłanie audio")
 @app_commands.guild_only()
 async def audio_test(interaction: discord.Interaction):
+    if interaction.user.id != RESTART_ANNOUNCER_ID:
+        await interaction.response.send_message("Ta komenda jest dostępna tylko dla właściciela bota.", ephemeral=True)
+        return
     await interaction.response.defer(thinking=True)
     guild, member = interaction.guild, interaction.user
     if not guild or not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
@@ -4085,7 +4485,8 @@ async def music_play_next(guild_id: int):
         if reason:
             channel = state.get("text_channel")
             if channel:
-                await channel.send(reason, allowed_mentions=discord.AllowedMentions.none())
+                await channel.send(reason, allowed_mentions=discord.AllowedMentions.none(),
+                                   delete_after=MUSIC_NOTICE_DELETE_AFTER)
             return
         if not state["queue"]:
             state["current"] = None
@@ -4098,10 +4499,13 @@ async def music_play_next(guild_id: int):
             if jest_linkiem_spotify(query):
                 query = f"sc: {await pobierz_tytul_spotify(query)}"
             info = await asyncio.to_thread(extract_audio, query)
+            resume_at = float(request.get("resume_at") or 0)
             source = make_opus_source(
-                info["url"], info.get("http_headers"), bitrate=music_bitrate_kbps(voice.channel)
+                info["url"], info.get("http_headers"), bitrate=music_bitrate_kbps(voice.channel),
+                start=resume_at,
             )
-            track = {**request, "title": info["title"]}
+            track = {**request, "title": info["title"], "duration": info.get("duration"), "start_at": resume_at,
+                     "preview": bool(info.get("preview"))}
             state["current"] = track
             event_loop = asyncio.get_running_loop()
 
@@ -4127,7 +4531,9 @@ async def music_play_next(guild_id: int):
                 await report_error(error, "music:save_playing")
             provider = info.get("provider")
             suffix = f" · źródło: {provider}" if provider else ""
-            announce = f"▶️ Teraz odtwarzam: **{track['title']}**{suffix}"
+            # Po wznowieniu urwanego strumienia nie ogłaszamy utworu drugi raz.
+            if not resume_at:
+                announce = f"▶️ Teraz odtwarzam: **{track['title']}**{suffix}"
         except Exception as error:
             state["current"] = None
             _save_music_state(guild_id)
@@ -4143,7 +4549,7 @@ async def music_play_next(guild_id: int):
             message = "YouTube odrzucił połączenie. Spróbuj później albo podaj link z innego źródła."
         else:
             message = "Nie udało się odtworzyć utworu. Spróbuj innego tytułu albo linku."
-        await channel.send(message)
+        await channel.send(message, delete_after=MUSIC_NOTICE_DELETE_AFTER)
         if state["queue"]:
             asyncio.create_task(music_play_next(guild_id))
         return
@@ -4163,13 +4569,29 @@ async def music_finished(guild_id: int, error, source=None, token=None):
         if channel:
             hint = source.failure_hint or "FFmpeg nie dostarczył ramek audio."
             try:
-                await channel.send(hint, allowed_mentions=discord.AllowedMentions.none())
+                await channel.send(hint, allowed_mentions=discord.AllowedMentions.none(),
+                                   delete_after=MUSIC_NOTICE_DELETE_AFTER)
             except discord.HTTPException as send_error:
                 await report_error(send_error, "music:audio_notice")
     if error:
         print("[MUSIC] Błąd odtwarzacza głosowego.")
         await report_error(RuntimeError("Błąd odtwarzacza głosowego"), "music:ffmpeg")
-    if current and state["loop"] and not state["skip_requested"] and (source is None or source.frames):
+    duration = current.get("duration") if current else None
+    played = (float(current.get("start_at") or 0) + source.frames * 0.02) if current and source is not None else 0.0
+    attempts = int(current.get("resume_attempts") or 0) if current else 0
+    if (current and source is not None and source.frames and not state["skip_requested"]
+            and not current.get("preview") and isinstance(duration, (int, float)) and duration - played > MUSIC_RESUME_MARGIN_SECONDS
+            and attempts < MUSIC_RESUME_MAX_ATTEMPTS):
+        # Strumień urwał się przed końcem: pobieramy świeży link i wznawiamy od tego miejsca.
+        print(f"[MUSIC] Strumień urwał się po {played:.0f}/{duration:.0f} s; wznawiam.")
+        state["queue"].insert(0, {
+            "query": current["query"],
+            "requester_id": current["requester_id"],
+            "requested_title": current.get("requested_title"),
+            "resume_at": max(0.0, played - 1),
+            "resume_attempts": attempts + 1,
+        })
+    elif current and state["loop"] and not state["skip_requested"] and (source is None or source.frames):
         state["queue"].insert(0, {
             "query": current["query"],
             "requester_id": current["requester_id"],
@@ -4263,6 +4685,12 @@ async def music_play(interaction: discord.Interaction, query: str):
         )
         return
 
+    # Zwykłe wyszukiwanie tytułu startuje od razu, równolegle z dołączaniem do kanału.
+    search_task = None
+    bare_query = query[3:].strip() if query[:3].casefold() in {"yt:", "sc:"} else query
+    if not bare_query.casefold().startswith(("http://", "https://")) and not jest_linkiem_spotify(bare_query):
+        search_task = asyncio.create_task(asyncio.to_thread(search_audio_candidates, query, 25))
+
     try:
         voice = guild.voice_client
         if voice is None:
@@ -4271,6 +4699,8 @@ async def music_play(interaction: discord.Interaction, query: str):
             await voice.move_to(member.voice.channel)
         await ustaw_brak_nasluchu(guild, voice.channel)
     except (discord.Forbidden, discord.HTTPException, discord.ClientException) as error:
+        if search_task is not None:
+            search_task.cancel()
         await report_error(error, "music:voice_connect")
         await interaction.edit_original_response(
             content="Nie udało mi się połączyć z kanałem. Sprawdź uprawnienia bota."
@@ -4321,7 +4751,10 @@ async def music_play(interaction: discord.Interaction, query: str):
             return
 
     try:
-        candidates = await asyncio.to_thread(search_audio_candidates, search_term, 25)
+        if search_task is not None and search_term == query:
+            candidates = await search_task
+        else:
+            candidates = await asyncio.to_thread(search_audio_candidates, search_term, 25)
     except Exception as error:
         await report_error(error, "music:search")
         await interaction.edit_original_response(content="Nie udało się wyszukać utworów. Spróbuj ponownie.")
@@ -4371,7 +4804,8 @@ async def music_loop(interaction: discord.Interaction, enabled: bool | None = No
     state["loop"] = not state["loop"] if enabled is None else enabled
     _save_music_state(interaction.guild_id)
     status = "włączone" if state["loop"] else "wyłączone"
-    await interaction.response.send_message(f"Zapętlanie {status}.", ephemeral=False)
+    await interaction.response.send_message(f"Zapętlanie {status}.", ephemeral=False,
+                                            delete_after=MUSIC_NOTICE_DELETE_AFTER)
 
 
 @bot.tree.command(name="skip", description="Pomiń bieżący utwór")
@@ -4390,7 +4824,7 @@ async def music_skip(interaction: discord.Interaction):
         asyncio.create_task(music_play_next(interaction.guild_id))
     else:
         message = "Nic teraz nie gra."
-    await interaction.response.send_message(message, ephemeral=False)
+    await interaction.response.send_message(message, ephemeral=False, delete_after=MUSIC_NOTICE_DELETE_AFTER)
 
 
 @bot.tree.command(name="pause", description="Wstrzymaj odtwarzanie")
@@ -4405,7 +4839,7 @@ async def music_pause(interaction: discord.Interaction):
         message = "Wstrzymano muzykę."
     else:
         message = "Nic teraz nie gra."
-    await interaction.response.send_message(message, ephemeral=False)
+    await interaction.response.send_message(message, ephemeral=False, delete_after=MUSIC_NOTICE_DELETE_AFTER)
 
 
 @bot.tree.command(name="resume", description="Wznów odtwarzanie")
@@ -4422,7 +4856,7 @@ async def music_resume(interaction: discord.Interaction):
         message = "Wznowiono muzykę."
     else:
         message = "Muzyka nie jest wstrzymana."
-    await interaction.response.send_message(message, ephemeral=False)
+    await interaction.response.send_message(message, ephemeral=False, delete_after=MUSIC_NOTICE_DELETE_AFTER)
 
 
 @bot.tree.command(name="stop", description="Zatrzymaj muzykę i wyczyść kolejkę")
@@ -4442,7 +4876,7 @@ async def music_stop(interaction: discord.Interaction):
         state["current"] = None
         message = "Wyczyszczono kolejkę."
     _save_music_state(interaction.guild_id)
-    await interaction.response.send_message(message, ephemeral=False)
+    await interaction.response.send_message(message, ephemeral=False, delete_after=MUSIC_NOTICE_DELETE_AFTER)
 
 
 @bot.tree.command(name="leave", description="Zatrzymaj muzykę i opuść kanał głosowy")
@@ -4463,7 +4897,7 @@ async def music_leave(interaction: discord.Interaction):
         message = "Opuściłem kanał głosowy."
     else:
         message = "Nie jestem na kanale głosowym."
-    await interaction.response.send_message(message, ephemeral=False)
+    await interaction.response.send_message(message, ephemeral=False, delete_after=MUSIC_NOTICE_DELETE_AFTER)
 
 
 VOICE_IDLE_SECONDS = 20 * 60
@@ -4567,6 +5001,552 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
         await report_error(error, "music:restore_self_deaf")
 
 
+# ── Sprawdzanie obecności na CTA ─────────────────────────────────────────────
+# Obecny = połączony z dowolnym z tych kanałów głosowych.
+CTA_VOICE_CHANNEL_IDS: tuple[int, ...] = (1571943789835325461, 1577383341483757721)
+CTA_CHECK_BEFORE_SECONDS = 15 * 60   # Lista pojawia się tyle przed startem.
+CTA_LATE_AFTER_SECONDS = 5 * 60      # Od tylu po starcie: spóźnienie i wiadomość do nieobecnych.
+CTA_DM_WINDOW_SECONDS = 30 * 60      # Po tylu od startu nie wysyłamy już spóźnionej wiadomości.
+CTA_LIST_REFRESH_SECONDS = 60
+CTA_MAX_GAP_SECONDS = 60             # Dłuższa przerwa między odczytami = bot nie widział kanałów.
+
+_CTA_WEEKDAYS = (
+    r"poniedzia[łl]\w*|monday", r"wtor\w+|tuesday", r"[śs]rod\w+|wednesday", r"czwart\w+|thursday",
+    r"pi[ąa]t\w+|friday", r"sobot\w*|saturday", r"niedziel\w*|sunday",
+)
+_CTA_MONTHS = ("sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "pa[źz]", "lis", "gru")
+
+
+@dataclass
+class CtaAttendance:
+    """Stan sprawdzania jednego CTA; trzymany w osobnej tabeli, obok zapisu eventu."""
+    thread_id: int
+    title: str = ""
+    time_key: str = ""
+    start: int = 0            # 0 = brak godziny w tytule.
+    ignored: bool = False     # CTA odbyło się przed wdrożeniem albo zostało usunięte.
+    notice_pending: bool = False
+    last_check: int = 0
+    watched: int = 0          # Ile sekund po starcie bot faktycznie widział kanały.
+    # Gracz -> [pierwsze zauważenie, ostatni moment, gdy na pewno go nie było].
+    seen: dict[int, list[int]] = field(default_factory=dict)
+    signed_at: dict[int, int] = field(default_factory=dict)
+    withdrawn: list[int] = field(default_factory=list)  # Sami wypisali się po starcie.
+    list_message_id: int = 0
+    dms_done: bool = False
+    finished: bool = False
+    no_show: list[int] = field(default_factory=list)
+    late: list[int] = field(default_factory=list)
+
+
+cta_attendance: dict[int, CtaAttendance] = {}
+_cta_gateway_online = False
+_cta_list_edited_at: dict[int, float] = {}
+_cta_saved_at: dict[int, float] = {}
+_cta_dm_tasks: set[asyncio.Task] = set()
+_cta_channels_warned = False
+
+
+def _save_cta_attendance(state: CtaAttendance, payload: str) -> None:
+    with _db() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO cta_attendance_state (thread_id, payload) VALUES (?, ?)",
+            (state.thread_id, payload),
+        )
+
+
+async def save_cta_attendance(state: CtaAttendance) -> None:
+    # Treść zamrażamy od razu, bo stan może się zmienić w trakcie zapisu w innym wątku.
+    await asyncio.to_thread(_save_cta_attendance, state, json.dumps(asdict(state)))
+    _cta_saved_at[state.thread_id] = time.monotonic()
+
+
+def _load_cta_attendance() -> dict[int, CtaAttendance]:
+    with _db() as connection:
+        rows = connection.execute("SELECT payload FROM cta_attendance_state").fetchall()
+    states: dict[int, CtaAttendance] = {}
+    for (payload,) in rows:
+        try:
+            data = json.loads(payload)
+            for key in ("seen", "signed_at"):
+                data[key] = {int(uid): value for uid, value in data.get(key, {}).items()}
+            state = CtaAttendance(**data)
+            states[state.thread_id] = state
+        except (ValueError, TypeError, KeyError) as error:
+            print(f"Nie można odczytać obecności CTA: {error}")
+    return states
+
+
+def _record_cta_results(guild_id: int, thread_id: int, no_show: tuple[int, ...], late: tuple[int, ...]) -> None:
+    with _db() as connection:
+        connection.executemany(
+            """INSERT OR IGNORE INTO cta_attendance_results (guild_id, thread_id, player_id, status)
+               VALUES (?, ?, ?, ?)""",
+            [(guild_id, thread_id, uid, "no_show") for uid in no_show]
+            + [(guild_id, thread_id, uid, "late") for uid in late],
+        )
+
+
+def _poland_offset(moment_utc: datetime) -> timedelta:
+    """Czas polski bez bazy stref (na hostingu może jej nie być): zmiana w ostatnie niedziele marca i października."""
+    def last_sunday(month: int) -> datetime:
+        day = datetime(moment_utc.year, month, 31, 1, tzinfo=timezone.utc)
+        return day - timedelta(days=(day.weekday() + 1) % 7)
+    summer = last_sunday(3) <= moment_utc < last_sunday(10)
+    return timedelta(hours=2 if summer else 1)
+
+
+def parse_cta_start(title: str, base: int) -> tuple[int, str]:
+    """Zwraca (start unix albo 0, klucz rozpoznanego terminu). Godzina bez dopisku to UTC."""
+    text = title.casefold()
+    stamp = re.search(r"\bt:(\d{9,11})(?::[a-z])?\b", text)
+    if stamp:
+        return int(stamp.group(1)), stamp.group(0)
+
+    zone = r"\s*(utc|gmt|cest|cet|pl\b|czasu? pol\w*|polskiego czasu|czasu? pl\b)"
+    clock = r"(?:^|[^\d:.])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])"
+    found = list(re.finditer(clock + rf"(?:{zone})?", text))
+    if not found:
+        # "20 UTC", "2000 UTC", "20.00", "godz. 20", "o 20".
+        for pattern in (
+            rf"(?:^|[^\d:.])([01]?\d|2[0-3])[.]?([0-5]\d)?{zone}",
+            r"(?:^|[^\d:.])([01]?\d|2[0-3])\.(00|1[3-9]|[2-5]\d)(?![\d.])()",
+            r"(?:godz\w*\.?|\bo)\s*([01]?\d|2[0-3])(?![\d:.])()()",
+        ):
+            found = list(re.finditer(pattern, text))
+            if found:
+                break
+    if not found:
+        return 0, ""
+    # Przy "21:00 CET / 20:00 UTC" wygrywa godzina podpisana jako UTC.
+    match = next((m for m in found if m.group(3) in {"utc", "gmt"}), None) or found[0]
+    hour, minute, label = int(match.group(1)), int(match.group(2) or 0), match.group(3) or ""
+    polish = bool(label) and label not in {"utc", "gmt"}
+    if not label and re.search(r"czasu? pol|polskiego czasu", text):
+        polish = True
+
+    base_utc = datetime.fromtimestamp(base, timezone.utc)
+    today = (base_utc + _poland_offset(base_utc)).date()  # "Dziś" liczymy tak, jak widzą je gracze.
+
+    def moment(day) -> datetime:
+        value = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+        return value - _poland_offset(value) if polish else value
+
+    rest = text[:match.start()] + " " + text[match.end():]
+    months = "|".join(_CTA_MONTHS)
+    date = re.search(r"(?:^|[^\d.:/])(0?[1-9]|[12]\d|3[01])[./](0?[1-9]|1[0-2])(?:[./](20\d\d))?(?![\d/])", rest)
+    named = re.search(rf"\b(0?[1-9]|[12]\d|3[01])\s+({months})[a-ząćęłńóśźż]*", rest)
+    day_key = ""
+    result = None
+    if date or named:
+        if date:
+            day_number, month, year = int(date.group(1)), int(date.group(2)), date.group(3)
+            day_key = date.group(0)
+        else:
+            day_number, year = int(named.group(1)), None
+            month = next(i for i, name in enumerate(_CTA_MONTHS, 1) if re.match(name, named.group(2)))
+            day_key = named.group(0)
+        try:
+            result = moment(datetime(int(year or today.year), month, day_number))
+            if not year and result < base_utc - timedelta(days=60):
+                result = moment(datetime(today.year + 1, month, day_number))
+        except ValueError:
+            return 0, ""
+    elif word := re.search(r"\b(pojutrze|jutro|tomorrow|dzi[śs]\w*|today)\b", rest):
+        day_key = word.group(0)
+        shift = 2 if day_key == "pojutrze" else 1 if day_key in {"jutro", "tomorrow"} else 0
+        result = moment(today + timedelta(days=shift))
+        if shift == 0 and result < base_utc - timedelta(hours=3):
+            result = moment(today + timedelta(days=1))  # "Dziś 00:30" pisane wieczorem.
+    else:
+        for weekday, pattern in enumerate(_CTA_WEEKDAYS):
+            word = re.search(rf"\b(?:{pattern})\b", rest)
+            if word:
+                day_key = word.group(0)
+                result = moment(today + timedelta(days=(weekday - today.weekday()) % 7))
+                if result < base_utc - timedelta(hours=3):
+                    result = moment(today + timedelta(days=(weekday - today.weekday()) % 7 + 7))
+                break
+    if result is None:
+        result = moment(base_utc.date() - timedelta(days=1))
+        while result < base_utc:
+            result += timedelta(days=1)
+    return int(result.timestamp()), f"{match.group(0).strip()}|{day_key}"
+
+
+def cta_present_ids() -> set[int] | None:
+    """Osoby na massie albo None, gdy bot nie widzi któregoś kanału (wtedy nikogo nie oceniamy)."""
+    if not _cta_gateway_online or not bot.is_ready():
+        return None
+    present: set[int] = set()
+    for channel_id in CTA_VOICE_CHANNEL_IDS:
+        channel = bot.get_channel(channel_id)
+        if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+            return None
+        guild = channel.guild
+        if guild.unavailable or guild.me is None or not channel.permissions_for(guild.me).view_channel:
+            return None
+        for user_id in channel.voice_states:
+            member = guild.get_member(user_id)
+            if user_id != guild.me.id and not (member and member.bot):
+                present.add(user_id)
+    return present
+
+
+def observe_cta(event: EventData, state: CtaAttendance, present: set[int], now: int) -> bool:
+    """Dopisuje do stanu to, co widać teraz. Zwraca True, gdy jest coś ważnego do zapisania."""
+    changed = False
+    for uid in event.signups:
+        if uid not in state.signed_at:
+            state.signed_at[uid] = now
+            changed = True
+        if uid in state.withdrawn:
+            state.withdrawn.remove(uid)
+            changed = True
+    for uid in [uid for uid in state.signed_at if uid not in event.signups and uid not in state.withdrawn]:
+        del state.signed_at[uid]  # Wypisany przed startem albo usunięty przez organizatora.
+        changed = True
+    if now < state.start - CTA_CHECK_BEFORE_SECONDS:
+        return changed
+    for uid in present - state.seen.keys():
+        state.seen[uid] = [now, state.last_check]
+        changed = True
+    gap = now - state.last_check
+    if state.last_check and 0 < gap <= CTA_MAX_GAP_SECONDS and now > state.start:
+        state.watched += min(gap, now - state.start)
+    state.last_check = now
+    return changed
+
+
+def note_cta_withdrawal(event: EventData, user_id: int) -> None:
+    """Gracz sam wypisał się po starcie: nadal może dostać no-show."""
+    state = cta_attendance.get(event.thread_id)
+    if state and state.start and not state.ignored and time.time() >= state.start:
+        state.signed_at.setdefault(user_id, int(time.time()))
+        if user_id not in state.withdrawn:
+            state.withdrawn.append(user_id)
+
+
+def settle_cta_attendance(event: EventData, state: CtaAttendance, end: int) -> None:
+    """Rozstrzyga no-show i spóźnienia. Bez wystarczających danych nie karze nikogo."""
+    state.finished = True
+    deadline = state.start + CTA_LATE_AFTER_SECONDS
+    # Zakończone przed terminem, masa gdzie indziej albo bot przez większość czasu nie widział kanałów.
+    if not state.start or state.ignored or end < deadline or not state.seen:
+        return
+    if state.watched * 2 >= end - state.start:
+        state.no_show = [uid for uid in dict.fromkeys([*event.signups, *state.withdrawn]) if uid not in state.seen]
+    state.late = [
+        uid for uid in event.signups
+        if uid in state.seen and state.seen[uid][1] >= deadline
+        and state.signed_at.get(uid, end) <= state.start
+    ]
+
+
+async def finish_cta_attendance(event: EventData, *, live: bool = True) -> tuple[int, ...]:
+    """Zamyka sprawdzanie i zwraca graczy, którym należy się CTA. Błąd nigdy nie blokuje zakończenia."""
+    everyone = tuple(event.signups)
+    state = cta_attendance.get(event.thread_id)
+    if state is None:
+        return everyone
+    try:
+        if not state.finished:
+            end = event.ended_at or int(time.time())
+            present = cta_present_ids() if live else None
+            if present is not None and state.start and not state.ignored:
+                observe_cta(event, state, present, end)
+            settle_cta_attendance(event, state, end)
+            await save_cta_attendance(state)
+        await asyncio.to_thread(
+            _record_cta_results, event.guild_id, event.thread_id, tuple(state.no_show), tuple(state.late)
+        )
+        return tuple(uid for uid in everyone if uid not in state.no_show)
+    except Exception as error:
+        await report_error(error, "cta_attendance:finish")
+        return everyone
+
+
+def _cta_mentions(user_ids: list[int], limit: int = 80) -> str:
+    lines = [f"<@{uid}>" for uid in user_ids[:limit]]
+    if len(user_ids) > limit:
+        lines.append(f"…i jeszcze {len(user_ids) - limit}")
+    return "\n".join(lines) or "_brak_"
+
+
+def build_cta_attendance_embed(event: EventData, present: set[int], now: int) -> discord.Embed:
+    missing = [uid for uid, _ in sorted(event.signups.items(), key=lambda item: item[1]) if uid not in present]
+    extra = sorted(present - event.signups.keys())
+    return discord.Embed(
+        description=(
+            f"**Osoby zapisane, ale nie na massie:**\n{_cta_mentions(missing)}\n\n"
+            f"**Osoby na massie, ale nie zapisane:**\n{_cta_mentions(extra)}\n\n"
+            f"Stan na {discord.utils.format_dt(datetime.fromtimestamp(now, timezone.utc), 'T')}"
+        ),
+        color=discord.Color.gold(),
+    )
+
+
+async def refresh_cta_list(event: EventData, state: CtaAttendance, present: set[int], now: int) -> None:
+    last = _cta_list_edited_at.get(event.thread_id)
+    if last is not None and time.monotonic() - last < CTA_LIST_REFRESH_SECONDS - 5:
+        return
+    _cta_list_edited_at[event.thread_id] = time.monotonic()
+    thread = await get_event_thread(event)
+    if thread is None:
+        return
+    embed = build_cta_attendance_embed(event, present, now)
+    if state.list_message_id:
+        try:
+            await thread.get_partial_message(state.list_message_id).edit(embed=embed)
+            return
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as error:
+            if error.code != 50083:  # Zarchiwizowany wątek: nowa wiadomość go otworzy.
+                raise
+    message = await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    state.list_message_id = message.id
+    await save_cta_attendance(state)
+
+
+async def cta_message_deleted(event: EventData) -> bool:
+    """Usunięta wiadomość lub wątek CTA oznacza odwołane CTA."""
+    try:
+        channel = bot.get_channel(event.channel_id) or await bot.fetch_channel(event.channel_id)
+        await channel.fetch_message(event.message_ids[0])
+        if bot.get_channel(event.thread_id) is None:
+            await bot.fetch_channel(event.thread_id)
+    except discord.NotFound:
+        return True
+    return False
+
+
+async def send_cta_absence_messages(event: EventData, state: CtaAttendance, user_ids: list[int]) -> None:
+    try:
+        text = (
+            f"Jesteś zapisany/a na **{discord.utils.escape_markdown(event.title)}**, ale nie ma Cię na massie. "
+            "Staw się jak najszybciej, bo nieobecność może się wiązać z negatywnymi konsekwencjami."
+        )
+        blocked: list[int] = []
+        for uid in user_ids:
+            present = cta_present_ids()
+            if event.ended:
+                return
+            # Ktoś mógł dojść albo się wypisać, gdy wysyłaliśmy poprzednie wiadomości.
+            if present is None or uid in present or uid in state.seen or uid not in event.signups:
+                continue
+            try:
+                user = bot.get_user(uid) or await bot.fetch_user(uid)
+                if not user.bot:
+                    await user.send(text, allowed_mentions=discord.AllowedMentions.none())
+            except (discord.Forbidden, discord.NotFound):
+                blocked.append(uid)
+            except discord.HTTPException as error:
+                blocked.append(uid)
+                await report_error(error, "cta_attendance:dm")
+            await asyncio.sleep(1)
+        blocked = [uid for uid in blocked if uid not in state.seen]
+        thread = await get_event_thread(event) if blocked and not event.ended else None
+        for index in range(0, len(blocked) if thread else 0, 50):
+            chunk = blocked[index:index + 50]
+            await thread.send(
+                " ".join(f"<@{uid}>" for uid in chunk)
+                + "\nJesteście zapisani na to CTA, ale nie ma Was na massie. Stawcie się jak najszybciej, "
+                "bo nieobecność może się wiązać z negatywnymi konsekwencjami.",
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, roles=False, users=[discord.Object(uid) for uid in chunk]
+                ),
+            )
+    except Exception as error:
+        await report_error(error, "cta_attendance:messages")
+
+
+async def prepare_cta_attendance(event: EventData, now: int) -> CtaAttendance:
+    """Tworzy stan albo odczytuje godzinę ponownie po zmianie tytułu."""
+    state = cta_attendance.get(event.thread_id)
+    if state is None:
+        created = int(discord.utils.snowflake_time(event.thread_id).timestamp())
+        state = CtaAttendance(event.thread_id, title=event.title)
+        state.start, state.time_key = parse_cta_start(event.title, created)
+        fresh = now - created < 10 * 60
+        # CTA rozpisane przed wdrożeniem obejmujemy tylko wtedy, gdy dopiero się odbędą.
+        state.ignored = not fresh and (
+            0 < state.start <= now or (not state.start and now - created > 7 * 86400)
+        )
+        state.notice_pending = not state.ignored
+        cta_attendance[event.thread_id] = state
+        await save_cta_attendance(state)
+    elif state.title != event.title:
+        start, key = parse_cta_start(event.title, now)
+        state.title = event.title
+        if key != state.time_key:
+            state.start, state.time_key = start, key
+            state.ignored = False
+            state.notice_pending = True
+            if not start or start > now:
+                # Nowy termin w przyszłości: liczymy od początku.
+                state.seen, state.withdrawn, state.watched, state.last_check = {}, [], 0, 0
+                state.dms_done = False
+        await save_cta_attendance(state)
+    return state
+
+
+async def send_cta_time_notice(event: EventData, state: CtaAttendance) -> None:
+    thread = await get_event_thread(event)
+    if thread is None:
+        return
+    if state.start:
+        utc = datetime.fromtimestamp(state.start, timezone.utc)
+        text = (
+            f"🕗 Sprawdzanie obecności: start **{utc:%d.%m.%Y %H:%M} UTC** (u Ciebie {discord.utils.format_dt(utc, 'f')}). "
+            "Jeśli to zła godzina, organizator może ją zmienić przyciskiem **Edytuj content**."
+        )
+    else:
+        text = (
+            "⚠️ W tytule nie ma godziny, więc obecność nie będzie sprawdzana. "
+            "Organizator może ją dopisać przyciskiem **Edytuj content**, np. `20:00`."
+        )
+    await thread.send(text, allowed_mentions=discord.AllowedMentions.none())
+    state.notice_pending = False
+    await save_cta_attendance(state)
+
+
+async def check_cta_event(event: EventData, now: int) -> None:
+    global _cta_channels_warned
+    state = await prepare_cta_attendance(event, now)
+    if state.ignored or event.ended:
+        return
+    if state.notice_pending:
+        await send_cta_time_notice(event, state)
+    if not state.start or event.ended:
+        return
+    present = cta_present_ids()
+    in_window = now >= state.start - CTA_CHECK_BEFORE_SECONDS
+    if present is None:
+        if in_window and _cta_gateway_online and bot.is_ready() and not _cta_channels_warned:
+            _cta_channels_warned = True
+            await report_error(
+                RuntimeError("Bot nie widzi kanałów głosowych CTA, więc nie sprawdza obecności."),
+                "cta_attendance:channels",
+            )
+        return
+    _cta_channels_warned = False
+    first = in_window and not state.last_check
+    changed = observe_cta(event, state, present, now)
+    if first and await cta_message_deleted(event):
+        state.ignored = True
+        await save_cta_attendance(state)
+        return
+    saved_at = _cta_saved_at.get(event.thread_id)
+    if changed or (in_window and (saved_at is None or time.monotonic() - saved_at >= 30)):
+        await save_cta_attendance(state)
+    if not in_window or event.ended:
+        return
+    # Dopóki nikogo nie było na massie, CTA mogło się przesunąć: nie upominamy wszystkich naraz.
+    since_start = now - state.start
+    if not state.dms_done and state.seen and CTA_LATE_AFTER_SECONDS <= since_start <= CTA_DM_WINDOW_SECONDS:
+        if await cta_message_deleted(event):
+            state.ignored = True
+            await save_cta_attendance(state)
+            return
+        # Najpierw zapis, potem wysyłka: restart nie może wysłać wiadomości drugi raz.
+        state.dms_done = True
+        try:
+            await save_cta_attendance(state)
+        except sqlite3.Error:
+            state.dms_done = False
+            raise
+        absent = [uid for uid in event.signups if uid not in state.seen]
+        if absent:
+            task = asyncio.create_task(send_cta_absence_messages(event, state, absent))
+            _cta_dm_tasks.add(task)
+            task.add_done_callback(_cta_dm_tasks.discard)
+    await refresh_cta_list(event, state, present, now)
+
+
+@tasks.loop(seconds=15)
+async def check_cta_attendance() -> None:
+    """Pilnuje obecności na niezakończonych CTA (nie dotyczy /content)."""
+    for event in list(active_events.values()):
+        if not event.is_zvz or event.ended:
+            continue
+        try:
+            await check_cta_event(event, int(time.time()))
+        except Exception as error:
+            # Jeden błąd nie może zatrzymać pętli ani innych CTA.
+            await report_error(error, "cta_attendance:check")
+
+
+@bot.listen("on_disconnect")
+async def cta_gateway_lost() -> None:
+    global _cta_gateway_online
+    _cta_gateway_online = False
+
+
+async def cta_gateway_back() -> None:
+    global _cta_gateway_online
+    _cta_gateway_online = True
+
+
+bot.add_listener(cta_gateway_back, "on_ready")
+bot.add_listener(cta_gateway_back, "on_resumed")
+
+
+CONTENT_DELETE_AFTER_SECONDS = 60 * 60
+
+
+async def delete_ended_content(event: EventData) -> None:
+    """Usuwa wątek i wiadomości zakończonego /content oraz jego zapis."""
+    try:
+        thread = await get_event_thread(event)
+        if thread is not None:
+            await thread.delete()
+    except discord.NotFound:
+        pass
+    except discord.HTTPException as error:
+        await report_error(error, "content:auto_delete_thread")
+    try:
+        channel = bot.get_channel(event.channel_id) or await bot.fetch_channel(event.channel_id)
+        for message_id in event.message_ids:
+            try:
+                await channel.get_partial_message(message_id).delete()
+            except discord.NotFound:
+                pass
+    except discord.NotFound:
+        pass
+    except discord.HTTPException as error:
+        await report_error(error, "content:auto_delete_message")
+    active_events.pop(event.thread_id, None)
+    try:
+        await asyncio.to_thread(_delete_event_state, event.thread_id)
+    except sqlite3.Error as error:
+        await report_error(error, "content:auto_delete_state")
+
+
+@tasks.loop(seconds=60)
+async def delete_ended_contents() -> None:
+    """Godzinę po zakończeniu usuwa content z /content (nie dotyczy /cta)."""
+    now = int(time.time())
+    for event in list(active_events.values()):
+        if event.allow_settlement or not event.ended:
+            continue
+        if not event.ended_at:
+            # Content zakończony przed tą wersją: odliczamy godzinę od teraz.
+            event.ended_at = now
+            try:
+                await asyncio.to_thread(_save_event_state, event)
+            except sqlite3.Error as error:
+                await report_error(error, "content:mark_ended_at")
+            continue
+        if now - event.ended_at >= CONTENT_DELETE_AFTER_SECONDS:
+            await delete_ended_content(event)
+
+
+@delete_ended_contents.before_loop
+async def before_delete_ended_contents() -> None:
+    await bot.wait_until_ready()
+
+
 @tasks.loop(seconds=30)
 async def expire_timed_objectives() -> None:
     """Kasuje wpisy po terminie, również te które wygasły podczas restartu."""
@@ -4603,6 +5583,7 @@ async def expire_timed_objectives() -> None:
         await report_error(error, "objectives:list_panel_scan")
         return
     for guild_id, channel_id, _message_id in panels:
+        objective_panel_channels[channel_id] = guild_id
         await refresh_objective_list_message(guild_id, channel_id)
 
 
@@ -4610,6 +5591,1894 @@ async def expire_timed_objectives() -> None:
 async def before_expire_timed_objectives() -> None:
     await bot.wait_until_ready()
 
+
+
+# ── System zgłoszeń (tickety) ────────────────────────────────────────────────
+# Panele z przyciskami/listą, kategorie, prywatne kanały, przejmowanie, dodawanie osób,
+# zamykanie z powodem, prośby o zamknięcie, transkrypty HTML, logi i czarna lista.
+# Konfiguracja: panel /tickety (dostęp jak /raporty: RESTRICTED_COMMAND_IDS).
+import html as _ticket_html
+
+TICKET_COLOR = discord.Color.from_rgb(255, 170, 40)
+TICKET_OPEN_COLOR = discord.Color.green()
+TICKET_CLAIM_COLOR = discord.Color.blurple()
+TICKET_CLOSE_COLOR = discord.Color.red()
+TICKET_CLOSE_DELAY_SECONDS = 5
+TICKET_MAX_QUESTIONS = 5
+TICKET_TRANSCRIPT_MESSAGE_LIMIT = 10000
+TICKET_DEFAULT_WELCOME = (
+    "Dziękujemy za zgłoszenie! Opisz dokładnie swoją sprawę, a ktoś z obsługi wkrótce odpowie.\n"
+    "Aby zamknąć zgłoszenie, użyj przycisku poniżej."
+)
+TICKET_SETTING_COLUMNS = (
+    "parent_category_id", "log_channel_id", "transcript_channel_id", "support_role_ids",
+    "max_open", "dm_transcript", "opener_can_close", "naming", "counter",
+)
+
+_ticket_opening: set[tuple[int, int]] = set()
+_ticket_closing: set[int] = set()
+
+
+def init_ticket_tables() -> None:
+    with _db() as connection:
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS ticket_settings (
+                guild_id INTEGER PRIMARY KEY,
+                parent_category_id INTEGER NOT NULL DEFAULT 0,
+                log_channel_id INTEGER NOT NULL DEFAULT 0,
+                transcript_channel_id INTEGER NOT NULL DEFAULT 0,
+                support_role_ids TEXT NOT NULL DEFAULT '',
+                max_open INTEGER NOT NULL DEFAULT 1,
+                dm_transcript INTEGER NOT NULL DEFAULT 1,
+                opener_can_close INTEGER NOT NULL DEFAULT 1,
+                naming TEXT NOT NULL DEFAULT 'numer',
+                counter INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS ticket_categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                emoji TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                parent_category_id INTEGER NOT NULL DEFAULT 0,
+                support_role_ids TEXT NOT NULL DEFAULT '',
+                welcome_message TEXT NOT NULL DEFAULT '',
+                questions TEXT NOT NULL DEFAULT '[]'
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS tickets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                number INTEGER NOT NULL,
+                channel_id INTEGER NOT NULL DEFAULT 0,
+                opener_id INTEGER NOT NULL,
+                category_id INTEGER NOT NULL DEFAULT 0,
+                category_name TEXT NOT NULL DEFAULT '',
+                claimed_by INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL,
+                closed_at INTEGER NOT NULL DEFAULT 0,
+                closed_by INTEGER NOT NULL DEFAULT 0,
+                close_reason TEXT NOT NULL DEFAULT '',
+                welcome_message_id INTEGER NOT NULL DEFAULT 0,
+                close_request_reason TEXT NOT NULL DEFAULT ''
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS ticket_blacklist (
+                guild_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, target_id)
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS ticket_panels (
+                guild_id INTEGER NOT NULL,
+                panel_key TEXT NOT NULL,
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY (guild_id, panel_key)
+            )"""
+        )
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS idx_tickets_opener ON tickets (guild_id, opener_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_tickets_channel ON tickets (channel_id)",
+            "CREATE INDEX IF NOT EXISTS idx_ticket_categories_guild ON ticket_categories (guild_id)",
+        ):
+            connection.execute(statement)
+
+
+def _ticket_ids_from_text(value: str) -> list[int]:
+    return [int(part) for part in str(value or "").split(",") if part.strip().isdigit()]
+
+
+def _ticket_ids_to_text(ids) -> str:
+    return ",".join(str(int(value)) for value in dict.fromkeys(ids))
+
+
+def _get_ticket_settings(guild_id: int) -> dict:
+    with _db() as connection:
+        connection.execute("INSERT OR IGNORE INTO ticket_settings (guild_id) VALUES (?)", (guild_id,))
+        row = connection.execute(
+            f"SELECT {', '.join(TICKET_SETTING_COLUMNS)} FROM ticket_settings WHERE guild_id = ?",
+            (guild_id,),
+        ).fetchone()
+    settings = dict(zip(TICKET_SETTING_COLUMNS, row))
+    settings["support_role_ids"] = _ticket_ids_from_text(settings["support_role_ids"])
+    return settings
+
+
+def _update_ticket_settings(guild_id: int, **fields) -> None:
+    fields = {key: value for key, value in fields.items() if key in TICKET_SETTING_COLUMNS}
+    if not fields:
+        return
+    if "support_role_ids" in fields:
+        fields["support_role_ids"] = _ticket_ids_to_text(fields["support_role_ids"])
+    with _db() as connection:
+        connection.execute("INSERT OR IGNORE INTO ticket_settings (guild_id) VALUES (?)", (guild_id,))
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        connection.execute(
+            f"UPDATE ticket_settings SET {assignments} WHERE guild_id = ?",
+            (*fields.values(), guild_id),
+        )
+
+
+TICKET_CATEGORY_COLUMNS = (
+    "id", "guild_id", "name", "emoji", "description", "parent_category_id",
+    "support_role_ids", "welcome_message", "questions",
+)
+
+
+def _ticket_category_from_row(row) -> dict | None:
+    if row is None:
+        return None
+    category = dict(zip(TICKET_CATEGORY_COLUMNS, row))
+    category["support_role_ids"] = _ticket_ids_from_text(category["support_role_ids"])
+    try:
+        questions = json.loads(category["questions"] or "[]")
+    except ValueError:
+        questions = []
+    category["questions"] = [str(item) for item in questions][:TICKET_MAX_QUESTIONS]
+    return category
+
+
+def _get_ticket_category(guild_id: int, category_id: int) -> dict | None:
+    with _db() as connection:
+        row = connection.execute(
+            f"SELECT {', '.join(TICKET_CATEGORY_COLUMNS)} FROM ticket_categories WHERE id = ? AND guild_id = ?",
+            (category_id, guild_id),
+        ).fetchone()
+    return _ticket_category_from_row(row)
+
+
+def _list_ticket_categories(guild_id: int) -> list[dict]:
+    with _db() as connection:
+        rows = connection.execute(
+            f"SELECT {', '.join(TICKET_CATEGORY_COLUMNS)} FROM ticket_categories WHERE guild_id = ? ORDER BY id",
+            (guild_id,),
+        ).fetchall()
+    return [_ticket_category_from_row(row) for row in rows]
+
+
+def _add_ticket_category(guild_id: int, name: str, emoji: str, description: str, parent_category_id: int,
+                         support_role_ids: list[int], welcome_message: str, questions: list[str]) -> int:
+    with _db() as connection:
+        cursor = connection.execute(
+            """INSERT INTO ticket_categories
+               (guild_id, name, emoji, description, parent_category_id, support_role_ids, welcome_message, questions)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (guild_id, name, emoji, description, parent_category_id, _ticket_ids_to_text(support_role_ids),
+             welcome_message, json.dumps(questions, ensure_ascii=False)),
+        )
+        return int(cursor.lastrowid)
+
+
+def _update_ticket_category(category_id: int, **fields) -> None:
+    allowed = {"name", "emoji", "description", "parent_category_id", "support_role_ids", "welcome_message", "questions"}
+    fields = {key: value for key, value in fields.items() if key in allowed}
+    if not fields:
+        return
+    if "support_role_ids" in fields:
+        fields["support_role_ids"] = _ticket_ids_to_text(fields["support_role_ids"])
+    if "questions" in fields:
+        fields["questions"] = json.dumps(list(fields["questions"])[:TICKET_MAX_QUESTIONS], ensure_ascii=False)
+    with _db() as connection:
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        connection.execute(f"UPDATE ticket_categories SET {assignments} WHERE id = ?", (*fields.values(), category_id))
+
+
+def _delete_ticket_category(guild_id: int, category_id: int) -> bool:
+    with _db() as connection:
+        cursor = connection.execute("DELETE FROM ticket_categories WHERE id = ? AND guild_id = ?", (category_id, guild_id))
+        return cursor.rowcount > 0
+
+
+TICKET_COLUMNS = (
+    "id", "guild_id", "number", "channel_id", "opener_id", "category_id", "category_name", "claimed_by",
+    "status", "created_at", "closed_at", "closed_by", "close_reason", "welcome_message_id", "close_request_reason",
+)
+
+
+def _ticket_from_row(row) -> dict | None:
+    return dict(zip(TICKET_COLUMNS, row)) if row is not None else None
+
+
+def _create_ticket_row(guild_id: int, opener_id: int, category: dict) -> tuple[int, int]:
+    with _db() as connection:
+        connection.execute("INSERT OR IGNORE INTO ticket_settings (guild_id) VALUES (?)", (guild_id,))
+        connection.execute("UPDATE ticket_settings SET counter = counter + 1 WHERE guild_id = ?", (guild_id,))
+        number = int(connection.execute("SELECT counter FROM ticket_settings WHERE guild_id = ?", (guild_id,)).fetchone()[0])
+        cursor = connection.execute(
+            "INSERT INTO tickets (guild_id, number, opener_id, category_id, category_name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (guild_id, number, opener_id, category["id"], category["name"], int(time.time())),
+        )
+        return int(cursor.lastrowid), number
+
+
+def _update_ticket(ticket_id: int, **fields) -> None:
+    fields = {key: value for key, value in fields.items() if key in TICKET_COLUMNS and key != "id"}
+    if not fields:
+        return
+    with _db() as connection:
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        connection.execute(f"UPDATE tickets SET {assignments} WHERE id = ?", (*fields.values(), ticket_id))
+
+
+def _delete_ticket_row(ticket_id: int) -> None:
+    with _db() as connection:
+        connection.execute("DELETE FROM tickets WHERE id = ?", (ticket_id,))
+
+
+def _get_ticket(ticket_id: int) -> dict | None:
+    with _db() as connection:
+        row = connection.execute(f"SELECT {', '.join(TICKET_COLUMNS)} FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    return _ticket_from_row(row)
+
+
+def _get_open_ticket_by_channel(channel_id: int) -> dict | None:
+    with _db() as connection:
+        row = connection.execute(
+            f"SELECT {', '.join(TICKET_COLUMNS)} FROM tickets WHERE channel_id = ? AND status = 'open'",
+            (channel_id,),
+        ).fetchone()
+    return _ticket_from_row(row)
+
+
+def _list_open_tickets_of_user(guild_id: int, opener_id: int) -> list[dict]:
+    with _db() as connection:
+        rows = connection.execute(
+            f"SELECT {', '.join(TICKET_COLUMNS)} FROM tickets WHERE guild_id = ? AND opener_id = ? AND status = 'open'",
+            (guild_id, opener_id),
+        ).fetchall()
+    return [_ticket_from_row(row) for row in rows]
+
+
+def _ticket_blacklist(guild_id: int) -> set[int]:
+    with _db() as connection:
+        rows = connection.execute("SELECT target_id FROM ticket_blacklist WHERE guild_id = ?", (guild_id,)).fetchall()
+    return {int(row[0]) for row in rows}
+
+
+def _set_ticket_blacklist(guild_id: int, target_id: int, blocked: bool) -> bool:
+    with _db() as connection:
+        if blocked:
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO ticket_blacklist (guild_id, target_id) VALUES (?, ?)", (guild_id, target_id)
+            )
+        else:
+            cursor = connection.execute(
+                "DELETE FROM ticket_blacklist WHERE guild_id = ? AND target_id = ?", (guild_id, target_id)
+            )
+        return cursor.rowcount > 0
+
+
+def _ticket_stats(guild_id: int) -> dict:
+    with _db() as connection:
+        open_count = connection.execute(
+            "SELECT COUNT(*) FROM tickets WHERE guild_id = ? AND status = 'open'", (guild_id,)
+        ).fetchone()[0]
+        closed_count = connection.execute(
+            "SELECT COUNT(*) FROM tickets WHERE guild_id = ? AND status = 'closed'", (guild_id,)
+        ).fetchone()[0]
+        week_count = connection.execute(
+            "SELECT COUNT(*) FROM tickets WHERE guild_id = ? AND created_at >= ?",
+            (guild_id, int(time.time()) - 7 * 24 * 3600),
+        ).fetchone()[0]
+        claimed = connection.execute(
+            """SELECT claimed_by, COUNT(*) FROM tickets WHERE guild_id = ? AND claimed_by != 0
+               GROUP BY claimed_by ORDER BY COUNT(*) DESC LIMIT 10""",
+            (guild_id,),
+        ).fetchall()
+        closed_by = connection.execute(
+            """SELECT closed_by, COUNT(*) FROM tickets WHERE guild_id = ? AND status = 'closed' AND closed_by != 0
+               GROUP BY closed_by ORDER BY COUNT(*) DESC LIMIT 10""",
+            (guild_id,),
+        ).fetchall()
+        avg_seconds = connection.execute(
+            "SELECT AVG(closed_at - created_at) FROM tickets WHERE guild_id = ? AND status = 'closed' AND closed_at > 0",
+            (guild_id,),
+        ).fetchone()[0]
+    return {
+        "open": int(open_count), "closed": int(closed_count), "week": int(week_count),
+        "claimed": claimed, "closed_by": closed_by, "avg_seconds": avg_seconds,
+    }
+
+
+try:
+    init_ticket_tables()
+except sqlite3.Error as exc:
+    print(f"Nie udało się zainicjalizować tabel ticketów: {exc}")
+    _startup_errors.append((exc, "startup:init_ticket_tables"))
+
+
+# ── Tickety: uprawnienia i pomocnicze ────────────────────────────────────────
+def _member_matches_ids(member, ids) -> bool:
+    ids = set(ids)
+    if not ids:
+        return False
+    if member.id in ids:
+        return True
+    return any(role.id in ids for role in getattr(member, "roles", ()))
+
+
+def _member_has_restricted_access(member) -> bool:
+    return _member_matches_ids(member, RESTRICTED_COMMAND_IDS) or owner_has_full_access(member.id)
+
+
+def is_ticket_staff(member, settings: dict, category: dict | None) -> bool:
+    """Obsługa: rangi obsługi kategorii lub globalne, albo dostęp z RESTRICTED_COMMAND_IDS."""
+    if _member_has_restricted_access(member):
+        return True
+    support_ids = set(settings.get("support_role_ids", ()))
+    if category:
+        support_ids.update(category.get("support_role_ids", ()))
+    return _member_matches_ids(member, support_ids)
+
+
+def _ticket_support_role_ids(settings: dict, category: dict | None) -> list[int]:
+    ids = list(settings.get("support_role_ids", ()))
+    if category:
+        ids.extend(category.get("support_role_ids", ()))
+    return list(dict.fromkeys(ids))
+
+
+async def _ticket_reply(interaction: discord.Interaction, text: str | None = None, *, ephemeral: bool = True, **kwargs) -> None:
+    if interaction.response.is_done():
+        await interaction.followup.send(text, ephemeral=ephemeral, **kwargs)
+    else:
+        await interaction.response.send_message(text, ephemeral=ephemeral, **kwargs)
+
+
+async def _ticket_report_interaction_error(interaction: discord.Interaction, error: Exception, source: str) -> None:
+    await report_error(error, source)
+    try:
+        await _ticket_reply(interaction, "Wystąpił błąd. Zgłosiłem go administratorowi bota.")
+    except discord.HTTPException:
+        pass
+
+
+def _ticket_channel_name(settings: dict, number: int, user: discord.abc.User) -> str:
+    if settings.get("naming") == "nick":
+        slug = re.sub(r"[^a-z0-9_-]+", "-", user.name.lower()).strip("-") or "uzytkownik"
+        return f"ticket-{slug}"[:90]
+    return f"ticket-{number:04d}"
+
+
+async def _ticket_log(guild: discord.Guild, settings: dict, embed: discord.Embed, files: list[discord.File] | None = None) -> None:
+    channel_id = settings.get("log_channel_id") or 0
+    if not channel_id:
+        return
+    channel = guild.get_channel(channel_id)
+    if channel is None:
+        return
+    try:
+        await channel.send(embed=embed, files=files or [], allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        await report_error(error, "tickets:log")
+
+
+def _ticket_log_embed(title: str, ticket: dict, color: discord.Color, actor: discord.abc.User | None = None,
+                      reason: str | None = None) -> discord.Embed:
+    embed = discord.Embed(title=title, color=color, timestamp=datetime.now(timezone.utc))
+    embed.add_field(name="Zgłoszenie", value=f"#{ticket['number']:04d} • {ticket.get('category_name') or '—'}", inline=True)
+    embed.add_field(name="Autor", value=f"<@{ticket['opener_id']}>", inline=True)
+    if actor is not None:
+        embed.add_field(name="Wykonał", value=actor.mention, inline=True)
+    if ticket.get("claimed_by"):
+        embed.add_field(name="Przejęte przez", value=f"<@{ticket['claimed_by']}>", inline=True)
+    if ticket.get("channel_id") and ticket.get("status") == "open":
+        embed.add_field(name="Kanał", value=f"<#{ticket['channel_id']}>", inline=True)
+    if reason:
+        embed.add_field(name="Powód", value=reason[:1024], inline=False)
+    return embed
+
+
+def _ticket_welcome_embed(ticket: dict, category: dict | None, opener: discord.abc.User,
+                          answers: list[tuple[str, str]] | None = None) -> discord.Embed:
+    emoji = (category or {}).get("emoji") or "🎫"
+    name = (category or {}).get("name") or ticket.get("category_name") or "Zgłoszenie"
+    embed = discord.Embed(
+        title=f"{emoji} {name} • #{ticket['number']:04d}",
+        description=((category or {}).get("welcome_message") or TICKET_DEFAULT_WELCOME)[:4000],
+        color=TICKET_COLOR,
+        timestamp=datetime.fromtimestamp(ticket["created_at"], timezone.utc),
+    )
+    embed.set_author(name=str(opener), icon_url=opener.display_avatar.url)
+    for question, answer in answers or ():
+        embed.add_field(name=question[:256], value=(answer or "—")[:1024], inline=False)
+    embed.set_footer(text=f"ID autora: {opener.id}")
+    return embed
+
+
+def build_ticket_control_view(ticket_id: int, claimed: bool) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(TicketCloseButton(ticket_id))
+    view.add_item(TicketCloseReasonButton(ticket_id))
+    view.add_item(TicketUnclaimButton(ticket_id) if claimed else TicketClaimButton(ticket_id))
+    view.add_item(TicketManageButton(ticket_id))
+    return view
+
+
+async def _ticket_context(interaction: discord.Interaction, ticket_id: int | None = None):
+    """Zwraca (ticket, settings, category) dla bieżącego kanału lub podanego ID; odpowiada przy braku."""
+    if interaction.guild is None:
+        await _ticket_reply(interaction, "Ta komenda działa tylko na serwerze.")
+        return None
+    ticket = _get_ticket(ticket_id) if ticket_id else _get_open_ticket_by_channel(interaction.channel_id)
+    if ticket is None or ticket["status"] != "open" or ticket["guild_id"] != interaction.guild.id:
+        await _ticket_reply(interaction, "To nie jest otwarte zgłoszenie.")
+        return None
+    settings = _get_ticket_settings(interaction.guild.id)
+    category = _get_ticket_category(interaction.guild.id, ticket["category_id"])
+    return ticket, settings, category
+
+
+# ── Tickety: otwieranie ──────────────────────────────────────────────────────
+async def _ticket_open_precheck(interaction: discord.Interaction, category_id: int) -> tuple[dict, dict] | None:
+    guild = interaction.guild
+    if guild is None:
+        await _ticket_reply(interaction, "Zgłoszenia działają tylko na serwerze.")
+        return None
+    blacklist = _ticket_blacklist(guild.id)
+    if _member_matches_ids(interaction.user, blacklist):
+        await _ticket_reply(interaction, "Nie możesz otwierać zgłoszeń na tym serwerze.")
+        return None
+    category = _get_ticket_category(guild.id, category_id)
+    if category is None:
+        await _ticket_reply(interaction, "Ta kategoria zgłoszeń już nie istnieje. Poproś administrację o nowy panel.")
+        return None
+    settings = _get_ticket_settings(guild.id)
+    open_tickets = []
+    for ticket in _list_open_tickets_of_user(guild.id, interaction.user.id):
+        if guild.get_channel(ticket["channel_id"]) is None:
+            # Kanał usunięto ręcznie: zgłoszenie nie powinno blokować limitu.
+            _update_ticket(ticket["id"], status="closed", closed_at=int(time.time()), close_reason="Kanał usunięty")
+        else:
+            open_tickets.append(ticket)
+    max_open = max(1, int(settings.get("max_open") or 1))
+    if len(open_tickets) >= max_open:
+        links = ", ".join(f"<#{ticket['channel_id']}>" for ticket in open_tickets)
+        await _ticket_reply(interaction, f"Masz już otwarte zgłoszenie: {links}. Limit: {max_open}.")
+        return None
+    return settings, category
+
+
+async def create_ticket(interaction: discord.Interaction, settings: dict, category: dict,
+                        answers: list[tuple[str, str]] | None = None) -> None:
+    guild = interaction.guild
+    user = interaction.user
+    key = (guild.id, user.id)
+    if key in _ticket_opening:
+        await _ticket_reply(interaction, "Twoje zgłoszenie jest już tworzone, chwilę…")
+        return
+    _ticket_opening.add(key)
+    ticket_id = None
+    try:
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        parent_id = category.get("parent_category_id") or settings.get("parent_category_id") or 0
+        parent = guild.get_channel(parent_id) if parent_id else None
+        if not isinstance(parent, discord.CategoryChannel):
+            parent = None
+        support_role_ids = _ticket_support_role_ids(settings, category)
+        member_perms = discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, read_message_history=True,
+            attach_files=True, embed_links=True, add_reactions=True,
+        )
+        overwrites: dict = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True, attach_files=True,
+                embed_links=True, manage_channels=True, manage_messages=True,
+            ),
+            user: member_perms,
+        }
+        for role_id in support_role_ids:
+            role = guild.get_role(role_id)
+            if role is not None:
+                overwrites[role] = member_perms
+        ticket_id, number = _create_ticket_row(guild.id, user.id, category)
+        channel = await guild.create_text_channel(
+            name=_ticket_channel_name(settings, number, user),
+            category=parent,
+            overwrites=overwrites,
+            topic=f"Zgłoszenie #{number:04d} • {category['name']} • autor: {user} ({user.id})"[:1024],
+            reason=f"Nowe zgłoszenie #{number:04d} od {user}",
+        )
+        ticket = _get_ticket(ticket_id)
+        ticket["channel_id"] = channel.id
+        mentions = [user.mention] + [f"<@&{role_id}>" for role_id in support_role_ids if guild.get_role(role_id)]
+        welcome = await channel.send(
+            content=" ".join(mentions),
+            embed=_ticket_welcome_embed(ticket, category, user, answers),
+            view=build_ticket_control_view(ticket_id, claimed=False),
+            allowed_mentions=discord.AllowedMentions(users=True, roles=True, everyone=False),
+        )
+        _update_ticket(ticket_id, channel_id=channel.id, welcome_message_id=welcome.id)
+        try:
+            await welcome.pin(reason="Wiadomość startowa zgłoszenia")
+        except discord.HTTPException:
+            pass
+        await _ticket_reply(interaction, f"Utworzono zgłoszenie: {channel.mention}")
+        await _ticket_log(guild, settings, _ticket_log_embed("🎫 Nowe zgłoszenie", ticket, TICKET_OPEN_COLOR, user))
+    except discord.Forbidden as error:
+        if ticket_id is not None:
+            _delete_ticket_row(ticket_id)
+        await report_error(error, "tickets:create_channel")
+        await _ticket_reply(
+            interaction,
+            "Nie mogę utworzyć kanału zgłoszenia. Bot potrzebuje uprawnień **Zarządzanie kanałami** i **Zarządzanie rolami**.",
+        )
+    except discord.HTTPException as error:
+        if ticket_id is not None:
+            _delete_ticket_row(ticket_id)
+        await _ticket_report_interaction_error(interaction, error, "tickets:create")
+    finally:
+        _ticket_opening.discard(key)
+
+
+class TicketQuestionsModal(discord.ui.Modal):
+    def __init__(self, settings: dict, category: dict) -> None:
+        super().__init__(title=f"Zgłoszenie: {category['name']}"[:45], timeout=600)
+        self.settings = settings
+        self.category = category
+        self.inputs: list[tuple[str, discord.ui.TextInput]] = []
+        for question in category["questions"][:TICKET_MAX_QUESTIONS]:
+            text_input = discord.ui.TextInput(
+                label=question[:45],
+                placeholder=question[:100] if len(question) > 45 else None,
+                style=discord.TextStyle.paragraph,
+                max_length=1000,
+                required=True,
+            )
+            self.inputs.append((question, text_input))
+            self.add_item(text_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        answers = [(question, text_input.value) for question, text_input in self.inputs]
+        await create_ticket(interaction, self.settings, self.category, answers)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:questions_modal")
+
+
+async def start_ticket_opening(interaction: discord.Interaction, category_id: int) -> None:
+    checked = await _ticket_open_precheck(interaction, category_id)
+    if checked is None:
+        return
+    settings, category = checked
+    if category["questions"]:
+        await interaction.response.send_modal(TicketQuestionsModal(settings, category))
+    else:
+        await create_ticket(interaction, settings, category)
+
+
+class TicketOpenButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mticket:open:(?P<category_id>\d+)"):
+    def __init__(self, category_id: int, label: str = "Otwórz zgłoszenie", emoji: str | None = None,
+                 style: discord.ButtonStyle = discord.ButtonStyle.primary) -> None:
+        self.category_id = category_id
+        super().__init__(discord.ui.Button(
+            label=label[:80], emoji=emoji or None, style=style, custom_id=f"mticket:open:{category_id}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["category_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            await start_ticket_opening(interaction, self.category_id)
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:open_button")
+
+
+class TicketOpenSelect(discord.ui.DynamicItem[discord.ui.Select], template=r"mticket:select:(?P<guild_id>\d+)"):
+    def __init__(self, guild_id: int, options: list[discord.SelectOption] | None = None) -> None:
+        self.guild_id = guild_id
+        super().__init__(discord.ui.Select(
+            placeholder="Wybierz rodzaj zgłoszenia…",
+            options=options or [discord.SelectOption(label="—", value="0")],
+            custom_id=f"mticket:select:{guild_id}",
+            min_values=1, max_values=1,
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["guild_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            values = self.item.values
+            if not values or not values[0].isdigit():
+                await _ticket_reply(interaction, "Wybierz kategorię z listy.")
+                return
+            await start_ticket_opening(interaction, int(values[0]))
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:open_select")
+
+
+# ── Tickety: zamykanie, transkrypt, przejmowanie ─────────────────────────────
+async def build_ticket_transcript(channel: discord.TextChannel, ticket: dict) -> bytes:
+    esc = _ticket_html.escape
+    rows: list[str] = []
+    count = 0
+    async for message in channel.history(limit=TICKET_TRANSCRIPT_MESSAGE_LIMIT, oldest_first=True):
+        count += 1
+        when = message.created_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        parts = []
+        if message.content:
+            parts.append(f'<div class="text">{esc(message.clean_content).replace(chr(10), "<br>")}</div>')
+        for embed in message.embeds:
+            embed_parts = []
+            if embed.title:
+                embed_parts.append(f"<b>{esc(embed.title)}</b>")
+            if embed.description:
+                embed_parts.append(esc(embed.description).replace("\n", "<br>"))
+            for field in embed.fields:
+                embed_parts.append(f"<b>{esc(field.name)}</b><br>{esc(field.value).replace(chr(10), '<br>')}")
+            if embed_parts:
+                parts.append(f'<div class="embed">{"<br>".join(embed_parts)}</div>')
+        for attachment in message.attachments:
+            url = esc(attachment.url, quote=True)
+            if (attachment.content_type or "").startswith("image/"):
+                parts.append(f'<div><a href="{url}"><img src="{url}" alt="{esc(attachment.filename)}"></a></div>')
+            else:
+                parts.append(f'<div class="file">📎 <a href="{url}">{esc(attachment.filename)}</a></div>')
+        if not parts:
+            continue
+        avatar = esc(message.author.display_avatar.url, quote=True)
+        bot_tag = ' <span class="tag">BOT</span>' if message.author.bot else ""
+        rows.append(
+            f'<div class="msg"><img class="av" src="{avatar}" alt=""><div class="body">'
+            f'<div class="head"><span class="name">{esc(message.author.display_name)}</span>{bot_tag}'
+            f'<span class="time">{when}</span></div>{"".join(parts)}</div></div>'
+        )
+    created = datetime.fromtimestamp(ticket["created_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    title = f"Zgłoszenie #{ticket['number']:04d} • {ticket.get('category_name') or ''}"
+    document = f"""<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8"><title>{esc(title)}</title>
+<style>
+body{{background:#313338;color:#dbdee1;font-family:"Segoe UI",Arial,sans-serif;margin:0;padding:24px}}
+.info{{background:#2b2d31;border-radius:8px;padding:16px;margin-bottom:20px}}
+.info h1{{margin:0 0 8px;font-size:20px;color:#fff}}
+.msg{{display:flex;gap:12px;padding:8px 0}}
+.av{{width:40px;height:40px;border-radius:50%}}
+.body{{flex:1;min-width:0}}
+.name{{color:#fff;font-weight:600}}
+.time{{color:#949ba4;font-size:12px;margin-left:8px}}
+.tag{{background:#5865f2;color:#fff;font-size:10px;padding:1px 4px;border-radius:3px;margin-left:4px}}
+.text{{white-space:normal;word-wrap:break-word;margin-top:2px}}
+.embed{{border-left:4px solid #ffaa28;background:#2b2d31;padding:8px 12px;border-radius:4px;margin-top:4px}}
+.file a,a{{color:#00a8fc}}
+img:not(.av){{max-width:420px;border-radius:6px;margin-top:4px}}
+</style></head><body>
+<div class="info"><h1>{esc(title)}</h1>
+Serwer: {esc(channel.guild.name)}<br>Kanał: #{esc(channel.name)}<br>Utworzono: {created}<br>Wiadomości: {count}</div>
+{''.join(rows)}
+</body></html>"""
+    return document.encode("utf-8")
+
+
+async def close_ticket(interaction: discord.Interaction, ticket: dict, settings: dict, category: dict | None,
+                       reason: str | None) -> None:
+    guild = interaction.guild
+    actor = interaction.user
+    staff = is_ticket_staff(actor, settings, category)
+    if not staff and not (actor.id == ticket["opener_id"] and settings.get("opener_can_close")):
+        await _ticket_reply(interaction, "Nie masz uprawnień do zamknięcia tego zgłoszenia.")
+        return
+    if ticket["id"] in _ticket_closing:
+        await _ticket_reply(interaction, "To zgłoszenie jest już zamykane.")
+        return
+    _ticket_closing.add(ticket["id"])
+    try:
+        reason = (reason or "").strip() or "Brak powodu"
+        await _ticket_reply(
+            interaction,
+            f"🔒 Zgłoszenie zamknięte przez {actor.mention}. Powód: {reason}\n"
+            f"Kanał zostanie usunięty za {TICKET_CLOSE_DELAY_SECONDS} s.",
+            ephemeral=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        channel = guild.get_channel(ticket["channel_id"])
+        transcript = None
+        if isinstance(channel, discord.TextChannel):
+            try:
+                transcript = await build_ticket_transcript(channel, ticket)
+            except discord.HTTPException as error:
+                await report_error(error, "tickets:transcript")
+        _update_ticket(ticket["id"], status="closed", closed_at=int(time.time()), closed_by=actor.id, close_reason=reason)
+        ticket.update(status="closed", closed_by=actor.id, close_reason=reason)
+        file_name = f"transkrypt-{ticket['number']:04d}.html"
+
+        def transcript_files() -> list[discord.File]:
+            return [discord.File(io.BytesIO(transcript), filename=file_name)] if transcript else []
+
+        log_embed = _ticket_log_embed("🔒 Zgłoszenie zamknięte", ticket, TICKET_CLOSE_COLOR, actor, reason)
+        log_embed.add_field(name="Otwarte", value=f"<t:{ticket['created_at']}:f>", inline=True)
+        transcript_channel = guild.get_channel(settings.get("transcript_channel_id") or 0)
+        if transcript_channel is not None:
+            try:
+                await transcript_channel.send(embed=log_embed, files=transcript_files(),
+                                              allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException as error:
+                await report_error(error, "tickets:transcript_channel")
+            if settings.get("log_channel_id") != settings.get("transcript_channel_id"):
+                await _ticket_log(guild, settings, log_embed)
+        else:
+            await _ticket_log(guild, settings, log_embed, transcript_files())
+        if settings.get("dm_transcript"):
+            try:
+                opener = guild.get_member(ticket["opener_id"]) or await bot.fetch_user(ticket["opener_id"])
+                dm_embed = discord.Embed(
+                    title=f"🔒 Twoje zgłoszenie #{ticket['number']:04d} zostało zamknięte",
+                    description=f"Serwer: **{guild.name}**\nKategoria: {ticket.get('category_name') or '—'}\nPowód: {reason}",
+                    color=TICKET_CLOSE_COLOR,
+                    timestamp=datetime.now(timezone.utc),
+                )
+                await opener.send(embed=dm_embed, files=transcript_files())
+            except (discord.Forbidden, discord.NotFound):
+                pass
+            except discord.HTTPException as error:
+                await report_error(error, "tickets:dm_transcript")
+        await asyncio.sleep(TICKET_CLOSE_DELAY_SECONDS)
+        if channel is not None:
+            try:
+                await channel.delete(reason=f"Zamknięto zgłoszenie #{ticket['number']:04d}: {reason}"[:500])
+            except discord.NotFound:
+                pass
+            except discord.HTTPException as error:
+                await report_error(error, "tickets:delete_channel")
+    finally:
+        _ticket_closing.discard(ticket["id"])
+
+
+class TicketCloseReasonModal(discord.ui.Modal, title="Zamknij zgłoszenie"):
+    reason = discord.ui.TextInput(label="Powód zamknięcia", style=discord.TextStyle.paragraph,
+                                  max_length=500, required=False)
+
+    def __init__(self, ticket_id: int) -> None:
+        super().__init__(timeout=600)
+        self.ticket_id = ticket_id
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        context = await _ticket_context(interaction, self.ticket_id)
+        if context:
+            await close_ticket(interaction, *context, self.reason.value)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:close_modal")
+
+
+class TicketCloseConfirmView(discord.ui.View):
+    def __init__(self, ticket_id: int) -> None:
+        super().__init__(timeout=60)
+        self.ticket_id = ticket_id
+
+    @discord.ui.button(label="Tak, zamknij", style=discord.ButtonStyle.danger, emoji="🔒")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        context = await _ticket_context(interaction, self.ticket_id)
+        if context:
+            await close_ticket(interaction, *context, None)
+
+    @discord.ui.button(label="Anuluj", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.edit_message(content="Anulowano zamykanie.", view=None)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:close_confirm")
+
+
+class TicketCloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mticket:close:(?P<ticket_id>\d+)"):
+    def __init__(self, ticket_id: int) -> None:
+        self.ticket_id = ticket_id
+        super().__init__(discord.ui.Button(
+            label="Zamknij", emoji="🔒", style=discord.ButtonStyle.danger, custom_id=f"mticket:close:{ticket_id}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["ticket_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            context = await _ticket_context(interaction, self.ticket_id)
+            if not context:
+                return
+            ticket, settings, category = context
+            actor = interaction.user
+            if not is_ticket_staff(actor, settings, category) and not (
+                actor.id == ticket["opener_id"] and settings.get("opener_can_close")
+            ):
+                await _ticket_reply(interaction, "Nie masz uprawnień do zamknięcia tego zgłoszenia.")
+                return
+            await _ticket_reply(interaction, "Na pewno zamknąć to zgłoszenie?", view=TicketCloseConfirmView(self.ticket_id))
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:close_button")
+
+
+class TicketCloseReasonButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mticket:closereason:(?P<ticket_id>\d+)"):
+    def __init__(self, ticket_id: int) -> None:
+        self.ticket_id = ticket_id
+        super().__init__(discord.ui.Button(
+            label="Zamknij z powodem", emoji="📝", style=discord.ButtonStyle.secondary,
+            custom_id=f"mticket:closereason:{ticket_id}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["ticket_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            context = await _ticket_context(interaction, self.ticket_id)
+            if not context:
+                return
+            ticket, settings, category = context
+            actor = interaction.user
+            if not is_ticket_staff(actor, settings, category) and not (
+                actor.id == ticket["opener_id"] and settings.get("opener_can_close")
+            ):
+                await _ticket_reply(interaction, "Nie masz uprawnień do zamknięcia tego zgłoszenia.")
+                return
+            await interaction.response.send_modal(TicketCloseReasonModal(self.ticket_id))
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:close_reason_button")
+
+
+async def _refresh_ticket_welcome(guild: discord.Guild, ticket: dict) -> None:
+    channel = guild.get_channel(ticket["channel_id"])
+    if channel is None or not ticket.get("welcome_message_id"):
+        return
+    try:
+        message = await channel.fetch_message(ticket["welcome_message_id"])
+        await message.edit(view=build_ticket_control_view(ticket["id"], claimed=bool(ticket["claimed_by"])))
+    except discord.HTTPException:
+        pass
+
+
+async def claim_ticket(interaction: discord.Interaction, ticket: dict, settings: dict, category: dict | None) -> None:
+    actor = interaction.user
+    if not is_ticket_staff(actor, settings, category):
+        await _ticket_reply(interaction, "Tylko obsługa może przejmować zgłoszenia.")
+        return
+    if ticket["claimed_by"]:
+        text = "Już obsługujesz to zgłoszenie." if ticket["claimed_by"] == actor.id \
+            else f"Zgłoszenie obsługuje już <@{ticket['claimed_by']}>."
+        await _ticket_reply(interaction, text, allowed_mentions=discord.AllowedMentions.none())
+        return
+    _update_ticket(ticket["id"], claimed_by=actor.id)
+    ticket["claimed_by"] = actor.id
+    await _ticket_reply(interaction, f"🙋 {actor.mention} przejął(-ęła) to zgłoszenie i zajmie się sprawą.",
+                        ephemeral=False, allowed_mentions=discord.AllowedMentions.none())
+    await _refresh_ticket_welcome(interaction.guild, ticket)
+    await _ticket_log(interaction.guild, settings, _ticket_log_embed("🙋 Zgłoszenie przejęte", ticket, TICKET_CLAIM_COLOR, actor))
+
+
+async def unclaim_ticket(interaction: discord.Interaction, ticket: dict, settings: dict, category: dict | None) -> None:
+    actor = interaction.user
+    if not ticket["claimed_by"]:
+        await _ticket_reply(interaction, "To zgłoszenie nie jest przejęte.")
+        return
+    if ticket["claimed_by"] != actor.id and not _member_has_restricted_access(actor):
+        await _ticket_reply(interaction, "Tylko osoba obsługująca zgłoszenie (lub administracja) może je oddać.")
+        return
+    _update_ticket(ticket["id"], claimed_by=0)
+    ticket["claimed_by"] = 0
+    await _ticket_reply(interaction, f"↩️ {actor.mention} oddał(a) zgłoszenie – czeka na kogoś z obsługi.",
+                        ephemeral=False, allowed_mentions=discord.AllowedMentions.none())
+    await _refresh_ticket_welcome(interaction.guild, ticket)
+    await _ticket_log(interaction.guild, settings, _ticket_log_embed("↩️ Zgłoszenie oddane", ticket, TICKET_CLAIM_COLOR, actor))
+
+
+class TicketClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mticket:claim:(?P<ticket_id>\d+)"):
+    def __init__(self, ticket_id: int) -> None:
+        self.ticket_id = ticket_id
+        super().__init__(discord.ui.Button(
+            label="Przejmij", emoji="🙋", style=discord.ButtonStyle.success, custom_id=f"mticket:claim:{ticket_id}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["ticket_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            context = await _ticket_context(interaction, self.ticket_id)
+            if context:
+                await claim_ticket(interaction, *context)
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:claim_button")
+
+
+class TicketUnclaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mticket:unclaim:(?P<ticket_id>\d+)"):
+    def __init__(self, ticket_id: int) -> None:
+        self.ticket_id = ticket_id
+        super().__init__(discord.ui.Button(
+            label="Oddaj", emoji="↩️", style=discord.ButtonStyle.secondary, custom_id=f"mticket:unclaim:{ticket_id}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["ticket_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            context = await _ticket_context(interaction, self.ticket_id)
+            if context:
+                await unclaim_ticket(interaction, *context)
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:unclaim_button")
+
+
+class TicketCloseRequestButton(discord.ui.DynamicItem[discord.ui.Button],
+                               template=r"mticket:creq:(?P<ticket_id>\d+):(?P<action>yes|no)"):
+    def __init__(self, ticket_id: int, action: str) -> None:
+        self.ticket_id = ticket_id
+        self.action = action
+        accept = action == "yes"
+        super().__init__(discord.ui.Button(
+            label="Zamknij zgłoszenie" if accept else "Zostaw otwarte",
+            emoji="✅" if accept else "✖️",
+            style=discord.ButtonStyle.success if accept else discord.ButtonStyle.secondary,
+            custom_id=f"mticket:creq:{ticket_id}:{action}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["ticket_id"]), match["action"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            context = await _ticket_context(interaction, self.ticket_id)
+            if not context:
+                return
+            ticket, settings, category = context
+            if interaction.user.id != ticket["opener_id"] and not is_ticket_staff(interaction.user, settings, category):
+                await _ticket_reply(interaction, "Tylko autor zgłoszenia może odpowiedzieć na tę prośbę.")
+                return
+            if self.action == "no":
+                _update_ticket(ticket["id"], close_request_reason="")
+                await interaction.response.edit_message(
+                    content=f"✖️ {interaction.user.mention} chce, aby zgłoszenie pozostało otwarte.", view=None,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                return
+            try:
+                await interaction.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+            # Zamyka osoba z obsługi, która wysłała prośbę; autor tylko ją akceptuje.
+            settings = dict(settings, opener_can_close=1)
+            await close_ticket(interaction, ticket, settings, category, ticket.get("close_request_reason") or "Prośba o zamknięcie zaakceptowana")
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:close_request_button")
+
+
+bot.add_dynamic_items(
+    TicketOpenButton, TicketOpenSelect, TicketCloseButton, TicketCloseReasonButton,
+    TicketClaimButton, TicketUnclaimButton, TicketCloseRequestButton,
+)
+
+
+async def _ticket_forget_deleted_channel(channel: discord.abc.GuildChannel) -> None:
+    """Kanał zgłoszenia usunięty ręcznie: oznacz zgłoszenie jako zamknięte."""
+    try:
+        ticket = _get_open_ticket_by_channel(channel.id)
+        if ticket and ticket["id"] not in _ticket_closing:
+            _update_ticket(ticket["id"], status="closed", closed_at=int(time.time()), close_reason="Kanał usunięty ręcznie")
+    except sqlite3.Error as error:
+        await report_error(error, "tickets:channel_delete")
+
+
+bot.add_listener(_ticket_forget_deleted_channel, "on_guild_channel_delete")
+
+
+# ── Tickety: zarządzanie zgłoszeniem (przycisk „Zarządzaj”) ──────────────────
+async def _ticket_change_members(interaction: discord.Interaction, ticket: dict, settings: dict,
+                                 category: dict | None, targets, add: bool) -> None:
+    actor = interaction.user
+    guild = interaction.guild
+    channel = guild.get_channel(ticket["channel_id"])
+    if channel is None:
+        await _ticket_reply(interaction, "Kanał zgłoszenia już nie istnieje.")
+        return
+    staff = is_ticket_staff(actor, settings, category)
+    support = set(_ticket_support_role_ids(settings, category))
+    changed, skipped = [], []
+    for target in targets:
+        if isinstance(target, discord.Role) and (target.is_default() or (not add and target.id in support and not staff)):
+            skipped.append(target.mention)
+            continue
+        if target.id in (ticket["opener_id"], bot.user.id) and not add:
+            skipped.append(target.mention)
+            continue
+        overwrite = discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, read_message_history=True, attach_files=True, embed_links=True,
+        ) if add else None
+        await channel.set_permissions(target, overwrite=overwrite, reason=f"Zgłoszenie #{ticket['number']:04d}: {actor}")
+        changed.append(target)
+    if changed:
+        names = ", ".join(target.mention for target in changed)
+        text = f"➕ {actor.mention} dodał(a) do zgłoszenia: {names}" if add else \
+            f"➖ {actor.mention} usunął(-ęła) ze zgłoszenia: {names}"
+        users = [target for target in changed if isinstance(target, (discord.Member, discord.User))] if add else []
+        await channel.send(text, allowed_mentions=discord.AllowedMentions(users=users, roles=False))
+    summary = ("Gotowe." if changed else "Nic nie zmieniono.") + (f" Pominięto: {', '.join(skipped)}." if skipped else "")
+    await _ticket_reply(interaction, summary, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def send_ticket_close_request(interaction: discord.Interaction, ticket: dict, reason: str) -> None:
+    reason = (reason or "").strip()[:500]
+    _update_ticket(ticket["id"], close_request_reason=reason or "Prośba o zamknięcie zaakceptowana")
+    embed = discord.Embed(
+        title="Prośba o zamknięcie zgłoszenia",
+        description=f"{interaction.user.mention} uważa, że sprawa została załatwiona."
+                    + (f"\n**Powód:** {reason}" if reason else "")
+                    + "\nCzy można zamknąć zgłoszenie?",
+        color=TICKET_COLOR,
+    )
+    view = discord.ui.View(timeout=None)
+    view.add_item(TicketCloseRequestButton(ticket["id"], "yes"))
+    view.add_item(TicketCloseRequestButton(ticket["id"], "no"))
+    channel = interaction.guild.get_channel(ticket["channel_id"])
+    await channel.send(f"<@{ticket['opener_id']}>", embed=embed, view=view,
+                       allowed_mentions=discord.AllowedMentions(users=True))
+    await _ticket_reply(interaction, "Wysłano prośbę o zamknięcie.")
+
+
+class TicketRenameModal(discord.ui.Modal, title="Zmień nazwę kanału"):
+    name = discord.ui.TextInput(label="Nowa nazwa", max_length=90)
+
+    def __init__(self, ticket_id: int) -> None:
+        super().__init__(timeout=600)
+        self.ticket_id = ticket_id
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        context = await _ticket_context(interaction, self.ticket_id)
+        if not context:
+            return
+        ticket, settings, category = context
+        if not is_ticket_staff(interaction.user, settings, category):
+            await _ticket_reply(interaction, RESTRICTED_COMMAND_DENIED)
+            return
+        channel = interaction.guild.get_channel(ticket["channel_id"])
+        await channel.edit(name=self.name.value, reason=f"Zgłoszenie #{ticket['number']:04d}: {interaction.user}")
+        await channel.send(f"✏️ {interaction.user.mention} zmienił(a) nazwę kanału na **{channel.name}**.",
+                           allowed_mentions=discord.AllowedMentions.none())
+        await _ticket_reply(interaction, "Zmieniono nazwę.")
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:rename_modal")
+
+
+class TicketCloseRequestModal(discord.ui.Modal, title="Poproś o zamknięcie"):
+    reason = discord.ui.TextInput(label="Powód (opcjonalnie)", style=discord.TextStyle.paragraph,
+                                  max_length=500, required=False)
+
+    def __init__(self, ticket_id: int) -> None:
+        super().__init__(timeout=600)
+        self.ticket_id = ticket_id
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        context = await _ticket_context(interaction, self.ticket_id)
+        if not context:
+            return
+        ticket, settings, category = context
+        if not is_ticket_staff(interaction.user, settings, category):
+            await _ticket_reply(interaction, RESTRICTED_COMMAND_DENIED)
+            return
+        await send_ticket_close_request(interaction, ticket, self.reason.value)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:close_request_modal")
+
+
+class TicketManageView(discord.ui.View):
+    """Prywatne menu zgłoszenia: osoby, nazwa kanału, prośba o zamknięcie."""
+
+    def __init__(self, ticket_id: int) -> None:
+        super().__init__(timeout=300)
+        self.ticket_id = ticket_id
+
+    async def _context(self, interaction: discord.Interaction, staff_only: bool):
+        context = await _ticket_context(interaction, self.ticket_id)
+        if not context:
+            return None
+        ticket, settings, category = context
+        allowed = is_ticket_staff(interaction.user, settings, category) or (
+            not staff_only and interaction.user.id == ticket["opener_id"]
+        )
+        if not allowed:
+            await _ticket_reply(interaction, RESTRICTED_COMMAND_DENIED)
+            return None
+        return context
+
+    @discord.ui.select(cls=discord.ui.MentionableSelect, placeholder="➕ Dodaj osoby lub rangi…", min_values=1, max_values=10)
+    async def add_select(self, interaction: discord.Interaction, select: discord.ui.MentionableSelect) -> None:
+        context = await self._context(interaction, staff_only=False)
+        if context:
+            await _ticket_change_members(interaction, *context, select.values, add=True)
+
+    @discord.ui.select(cls=discord.ui.MentionableSelect, placeholder="➖ Usuń osoby lub rangi…", min_values=1, max_values=10)
+    async def remove_select(self, interaction: discord.Interaction, select: discord.ui.MentionableSelect) -> None:
+        context = await self._context(interaction, staff_only=False)
+        if context:
+            await _ticket_change_members(interaction, *context, select.values, add=False)
+
+    @discord.ui.button(label="Zmień nazwę", emoji="✏️", style=discord.ButtonStyle.secondary)
+    async def rename(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self._context(interaction, staff_only=True):
+            await interaction.response.send_modal(TicketRenameModal(self.ticket_id))
+
+    @discord.ui.button(label="Poproś o zamknięcie", emoji="📨", style=discord.ButtonStyle.secondary)
+    async def close_request(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self._context(interaction, staff_only=True):
+            await interaction.response.send_modal(TicketCloseRequestModal(self.ticket_id))
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:manage_view")
+
+
+class TicketManageButton(discord.ui.DynamicItem[discord.ui.Button], template=r"mticket:manage:(?P<ticket_id>\d+)"):
+    def __init__(self, ticket_id: int) -> None:
+        self.ticket_id = ticket_id
+        super().__init__(discord.ui.Button(
+            label="Zarządzaj", emoji="⚙️", style=discord.ButtonStyle.secondary, custom_id=f"mticket:manage:{ticket_id}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["ticket_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            context = await _ticket_context(interaction, self.ticket_id)
+            if not context:
+                return
+            ticket, settings, category = context
+            staff = is_ticket_staff(interaction.user, settings, category)
+            if not staff and interaction.user.id != ticket["opener_id"]:
+                await _ticket_reply(interaction, RESTRICTED_COMMAND_DENIED)
+                return
+            await _ticket_reply(interaction, "⚙️ Zarządzanie zgłoszeniem:", view=TicketManageView(self.ticket_id))
+        except Exception as error:
+            await _ticket_report_interaction_error(interaction, error, "tickets:manage_button")
+
+
+bot.add_dynamic_items(TicketManageButton)
+
+
+# ── Tickety: panel konfiguracji (/tickety) ───────────────────────────────────
+TICKET_PANEL_DEFAULT_TITLE = "🎫 Zgłoszenia"
+TICKET_PANEL_DEFAULT_TEXT = (
+    "Potrzebujesz pomocy? Wybierz rodzaj zgłoszenia poniżej, a utworzymy dla Ciebie prywatny kanał z obsługą."
+)
+_CUSTOM_EMOJI_RE = re.compile(r"^<a?:\w{2,32}:\d{15,25}>$")
+
+
+def _valid_ticket_emoji(value: str) -> bool:
+    value = value.strip()
+    if not value:
+        return True
+    if _CUSTOM_EMOJI_RE.match(value):
+        return True
+    return len(value) <= 8 and not any(char.isascii() and char.isalnum() for char in value)
+
+
+def build_ticket_panel(guild: discord.Guild, title: str, description: str, color: discord.Color, style: str,
+                       categories: list[dict]) -> tuple[discord.Embed, discord.ui.View]:
+    embed = discord.Embed(title=title, description=description, color=color)
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    view = discord.ui.View(timeout=None)
+    if style == "select":
+        options = [
+            discord.SelectOption(
+                label=category["name"][:100], value=str(category["id"]),
+                description=(category["description"] or None) and category["description"][:100],
+                emoji=category["emoji"] or None,
+            )
+            for category in categories
+        ]
+        view.add_item(TicketOpenSelect(guild.id, options))
+    else:
+        for category in categories:
+            view.add_item(TicketOpenButton(category["id"], category["name"], category["emoji"] or None))
+    return embed, view
+
+
+def _list_ticket_panel_rows(guild_id: int) -> list[tuple[int, int, dict]]:
+    with _db() as connection:
+        rows = connection.execute(
+            "SELECT channel_id, message_id, payload FROM ticket_panels WHERE guild_id = ?", (guild_id,)
+        ).fetchall()
+    result = []
+    for channel_id, message_id, payload in rows:
+        try:
+            result.append((int(channel_id), int(message_id), json.loads(payload)))
+        except ValueError:
+            result.append((int(channel_id), int(message_id), {}))
+    return result
+
+
+def _save_ticket_panel(guild_id: int, channel_id: int, message_id: int, payload: dict) -> None:
+    with _db() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO ticket_panels (guild_id, panel_key, channel_id, message_id, payload) VALUES (?, ?, ?, ?, ?)",
+            (guild_id, str(message_id), channel_id, message_id, json.dumps(payload, ensure_ascii=False)),
+        )
+
+
+def _delete_ticket_panel(guild_id: int, message_id: int) -> None:
+    with _db() as connection:
+        connection.execute("DELETE FROM ticket_panels WHERE guild_id = ? AND message_id = ?", (guild_id, message_id))
+
+
+def _panel_categories(guild_id: int, category_ids: list[int]) -> list[dict]:
+    categories = _list_ticket_categories(guild_id)
+    if category_ids:
+        wanted = set(category_ids)
+        categories = [category for category in categories if category["id"] in wanted]
+    return categories[:25]
+
+
+async def refresh_ticket_panels(guild: discord.Guild) -> tuple[int, int]:
+    """Aktualizuje wysłane panele po zmianach kategorii. Zwraca (zaktualizowane, usunięte z listy)."""
+    updated = removed = 0
+    for channel_id, message_id, payload in _list_ticket_panel_rows(guild.id):
+        channel = guild.get_channel(channel_id)
+        categories = _panel_categories(guild.id, payload.get("category_ids") or [])
+        if channel is None or not categories:
+            if channel is None:
+                _delete_ticket_panel(guild.id, message_id)
+                removed += 1
+            continue
+        embed, view = build_ticket_panel(
+            guild, payload.get("title") or TICKET_PANEL_DEFAULT_TITLE, payload.get("description") or TICKET_PANEL_DEFAULT_TEXT,
+            discord.Color(int(payload.get("color", TICKET_COLOR.value))), payload.get("style", "buttons"), categories,
+        )
+        try:
+            await channel.get_partial_message(message_id).edit(embed=embed, view=view)
+            updated += 1
+        except discord.NotFound:
+            _delete_ticket_panel(guild.id, message_id)
+            removed += 1
+        except discord.HTTPException as error:
+            await report_error(error, "tickets:refresh_panel")
+    return updated, removed
+
+
+def _yes_no(value) -> str:
+    return "tak" if value else "nie"
+
+
+def _channel_text(channel_id: int) -> str:
+    return f"<#{channel_id}>" if channel_id else "nie ustawiono"
+
+
+def _roles_text(role_ids) -> str:
+    return ", ".join(f"<@&{role_id}>" for role_id in role_ids) or "brak"
+
+
+def _channel_defaults(guild: discord.Guild, channel_id: int) -> list:
+    return [discord.Object(id=channel_id)] if channel_id and guild.get_channel(channel_id) else []
+
+
+def _role_defaults(guild: discord.Guild, role_ids) -> list:
+    return [discord.Object(id=role_id) for role_id in role_ids if guild.get_role(role_id)][:25]
+
+
+class TicketConfigView(discord.ui.View):
+    """Prywatny panel konfiguracji zgłoszeń; strony przełączane przyciskami."""
+
+    def __init__(self, guild: discord.Guild, owner_id: int) -> None:
+        super().__init__(timeout=15 * 60)
+        self.guild = guild
+        self.owner_id = owner_id
+        self.page = "main"
+        self.category_id: int | None = None
+        self.confirm_delete = False
+        self.panel = {
+            "channel_id": 0, "category_ids": [], "style": "buttons",
+            "title": TICKET_PANEL_DEFAULT_TITLE, "description": TICKET_PANEL_DEFAULT_TEXT, "color": TICKET_COLOR.value,
+        }
+        self.notice = ""
+        self.pending_panel: int | None = None
+        self.build()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("To nie Twój panel. Otwórz własny komendą /tickety.", ephemeral=True)
+            return False
+        if not has_restricted_command_access(interaction):
+            await interaction.response.send_message(RESTRICTED_COMMAND_DENIED, ephemeral=True)
+            return False
+        return True
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
+        await _ticket_report_interaction_error(interaction, error, f"tickets:config:{self.page}")
+
+    # ── pomocnicze ──
+    def _add(self, item: discord.ui.Item, callback, row: int) -> discord.ui.Item:
+        item.row = row
+        item.callback = callback
+        self.add_item(item)
+        return item
+
+    def _button(self, label: str, callback, row: int, style=discord.ButtonStyle.secondary, emoji=None, disabled=False):
+        return self._add(discord.ui.Button(label=label, style=style, emoji=emoji, disabled=disabled), callback, row)
+
+    def _back(self, row: int, target: str = "main") -> None:
+        async def back(interaction: discord.Interaction) -> None:
+            self.confirm_delete = False
+            await self.show(interaction, target)
+        self._button("Wróć", back, row, emoji="↩️")
+
+    async def show(self, interaction: discord.Interaction, page: str | None = None, notice: str = "") -> None:
+        if page:
+            self.page = page
+        self.notice = notice
+        self.build()
+        await interaction.response.edit_message(content=None, embeds=self.embeds(), view=self)
+
+    # ── budowa stron ──
+    def build(self) -> None:
+        self.clear_items()
+        getattr(self, f"_build_{self.page}")()
+
+    def embeds(self) -> list[discord.Embed]:
+        embeds = getattr(self, f"_embed_{self.page}")()
+        if self.notice:
+            embeds[0].description = f"{self.notice}\n\n{embeds[0].description or ''}".strip()
+        return embeds
+
+    # strona główna
+    def _build_main(self) -> None:
+        async def refresh(interaction: discord.Interaction) -> None:
+            await interaction.response.defer()
+            updated, removed = await refresh_ticket_panels(self.guild)
+            self.notice = f"🔄 Zaktualizowano paneli: {updated}." + (f" Usunięto z listy: {removed}." if removed else "")
+            self.build()
+            await interaction.edit_original_response(embeds=self.embeds(), view=self)
+
+        async def close(interaction: discord.Interaction) -> None:
+            self.stop()
+            await interaction.response.edit_message(content="Zamknięto panel konfiguracji.", embeds=[], view=None)
+
+        for label, emoji, page, row in (("Ustawienia", "⚙️", "settings", 0), ("Kategorie", "🎫", "categories", 0),
+                                        ("Wyślij panel", "📋", "panel", 0), ("Czarna lista", "🚫", "blacklist", 1),
+                                        ("Statystyki", "📊", "stats", 1)):
+            self._button(label, self._goto(page), row, emoji=emoji,
+                         style=discord.ButtonStyle.primary if row == 0 else discord.ButtonStyle.secondary)
+        self._button("Wysłane panele", self._goto("sent"), 1, emoji="🗂️")
+        self._button("Odśwież wysłane panele", refresh, 1, emoji="🔄")
+        self._button("Zamknij", close, 1, emoji="✖️", style=discord.ButtonStyle.danger)
+
+    def _goto(self, page: str):
+        async def callback(interaction: discord.Interaction) -> None:
+            await self.show(interaction, page)
+        return callback
+
+    def _embed_main(self) -> list[discord.Embed]:
+        settings = _get_ticket_settings(self.guild.id)
+        categories = _list_ticket_categories(self.guild.id)
+        panels = _list_ticket_panel_rows(self.guild.id)
+        embed = discord.Embed(
+            title="🎫 Konfiguracja zgłoszeń",
+            description="Wybierz, co chcesz ustawić. Zmiany zapisują się od razu.",
+            color=TICKET_COLOR,
+        )
+        embed.add_field(name="Kategoria kanałów", value=_channel_text(settings["parent_category_id"]), inline=True)
+        embed.add_field(name="Kanał logów", value=_channel_text(settings["log_channel_id"]), inline=True)
+        embed.add_field(name="Kanał transkryptów", value=_channel_text(settings["transcript_channel_id"]), inline=True)
+        embed.add_field(name="Globalne rangi obsługi", value=_roles_text(settings["support_role_ids"]), inline=False)
+        embed.add_field(
+            name="Kategorie zgłoszeń",
+            value="\n".join(f"{category['emoji']} {category['name']}".strip() for category in categories)[:1024] or "brak – dodaj w „Kategorie”",
+            inline=True,
+        )
+        embed.add_field(
+            name="Wysłane panele",
+            value="\n".join(f"<#{channel_id}>" for channel_id, _, _ in panels)[:1024] or "brak",
+            inline=True,
+        )
+        return [embed]
+
+    # ustawienia
+    def _build_settings(self) -> None:
+        settings = _get_ticket_settings(self.guild.id)
+
+        def channel_setter(field: str):
+            async def callback(interaction: discord.Interaction) -> None:
+                values = interaction.data.get("values") or []
+                _update_ticket_settings(self.guild.id, **{field: int(values[0]) if values else 0})
+                await self.show(interaction, notice="✅ Zapisano.")
+            return callback
+
+        self._add(discord.ui.ChannelSelect(
+            channel_types=[discord.ChannelType.category], placeholder="📁 Kategoria, w której powstają kanały zgłoszeń",
+            min_values=0, max_values=1, default_values=_channel_defaults(self.guild, settings["parent_category_id"]),
+        ), channel_setter("parent_category_id"), 0)
+        self._add(discord.ui.ChannelSelect(
+            channel_types=[discord.ChannelType.text], placeholder="📜 Kanał logów",
+            min_values=0, max_values=1, default_values=_channel_defaults(self.guild, settings["log_channel_id"]),
+        ), channel_setter("log_channel_id"), 1)
+        self._add(discord.ui.ChannelSelect(
+            channel_types=[discord.ChannelType.text], placeholder="🗂️ Kanał transkryptów (pusty = kanał logów)",
+            min_values=0, max_values=1, default_values=_channel_defaults(self.guild, settings["transcript_channel_id"]),
+        ), channel_setter("transcript_channel_id"), 2)
+
+        async def roles(interaction: discord.Interaction) -> None:
+            values = interaction.data.get("values") or []
+            _update_ticket_settings(self.guild.id, support_role_ids=[int(value) for value in values])
+            await self.show(interaction, notice="✅ Zapisano rangi obsługi.")
+
+        self._add(discord.ui.RoleSelect(
+            placeholder="🛡️ Globalne rangi obsługi (widzą wszystkie zgłoszenia)", min_values=0, max_values=25,
+            default_values=_role_defaults(self.guild, settings["support_role_ids"]),
+        ), roles, 3)
+
+        async def limit(interaction: discord.Interaction) -> None:
+            await interaction.response.send_modal(TicketLimitModal(self, settings["max_open"]))
+
+        def toggle(field: str, values: tuple):
+            async def callback(interaction: discord.Interaction) -> None:
+                current = _get_ticket_settings(self.guild.id)[field]
+                _update_ticket_settings(self.guild.id, **{field: values[1] if current == values[0] else values[0]})
+                await self.show(interaction, notice="✅ Zapisano.")
+            return callback
+
+        self._button(f"Limit: {settings['max_open']}", limit, 4, emoji="🔢")
+        self._button(f"Transkrypt w DM: {_yes_no(settings['dm_transcript'])}", toggle("dm_transcript", (1, 0)), 4, emoji="✉️")
+        self._button(f"Autor zamyka: {_yes_no(settings['opener_can_close'])}", toggle("opener_can_close", (1, 0)), 4, emoji="🔒")
+        self._button("Nazwy: ticket-nick" if settings["naming"] == "nick" else "Nazwy: ticket-0001",
+                     toggle("naming", ("numer", "nick")), 4, emoji="🏷️")
+        self._back(4)
+
+    def _embed_settings(self) -> list[discord.Embed]:
+        settings = _get_ticket_settings(self.guild.id)
+        embed = discord.Embed(
+            title="⚙️ Ustawienia ogólne",
+            description="Wybierz z list poniżej. Odznaczenie pola czyści ustawienie.\n"
+                        "Osoby i rangi z listy uprawnionych w bocie zawsze mają dostęp do zgłoszeń.",
+            color=TICKET_COLOR,
+        )
+        embed.add_field(name="Kategoria kanałów", value=_channel_text(settings["parent_category_id"]), inline=True)
+        embed.add_field(name="Kanał logów", value=_channel_text(settings["log_channel_id"]), inline=True)
+        embed.add_field(name="Kanał transkryptów", value=_channel_text(settings["transcript_channel_id"]), inline=True)
+        embed.add_field(name="Globalne rangi obsługi", value=_roles_text(settings["support_role_ids"]), inline=False)
+        embed.add_field(name="Limit otwartych na osobę", value=str(settings["max_open"]), inline=True)
+        embed.add_field(name="Transkrypt w DM", value=_yes_no(settings["dm_transcript"]), inline=True)
+        embed.add_field(name="Autor może zamknąć", value=_yes_no(settings["opener_can_close"]), inline=True)
+        return [embed]
+
+    # lista kategorii
+    def _build_categories(self) -> None:
+        categories = _list_ticket_categories(self.guild.id)
+        if categories:
+            select = discord.ui.Select(placeholder="✏️ Wybierz kategorię do edycji…", options=[
+                discord.SelectOption(label=f"{category['emoji']} {category['name']}".strip()[:100], value=str(category["id"]),
+                                     description=(category["description"] or None) and category["description"][:100])
+                for category in categories[:25]
+            ])
+
+            async def pick(interaction: discord.Interaction) -> None:
+                self.category_id = int(interaction.data["values"][0])
+                self.confirm_delete = False
+                await self.show(interaction, "category")
+
+            self._add(select, pick, 0)
+
+        async def new(interaction: discord.Interaction) -> None:
+            if len(categories) >= 25:
+                await self.show(interaction, notice="⚠️ Maksymalnie 25 kategorii.")
+                return
+            await interaction.response.send_modal(TicketCategoryModal(self, None))
+
+        self._button("Nowa kategoria", new, 1, emoji="➕", style=discord.ButtonStyle.success)
+        self._back(1)
+
+    def _embed_categories(self) -> list[discord.Embed]:
+        categories = _list_ticket_categories(self.guild.id)
+        embed = discord.Embed(
+            title="🎫 Kategorie zgłoszeń",
+            description="Kategoria to rodzaj zgłoszenia (np. Rekrutacja, Pomoc, Skarga) – każda ma swój przycisk na panelu.",
+            color=TICKET_COLOR,
+        )
+        for category in categories[:25]:
+            embed.add_field(
+                name=f"{category['emoji']} {category['name']}".strip()[:256],
+                value=f"Obsługa: {_roles_text(category['support_role_ids'])}\nPytania: {len(category['questions'])}"[:1024],
+                inline=True,
+            )
+        if not categories:
+            embed.add_field(name="Brak kategorii", value="Kliknij „Nowa kategoria”.", inline=False)
+        return [embed]
+
+    # jedna kategoria
+    def _current_category(self) -> dict | None:
+        return _get_ticket_category(self.guild.id, self.category_id) if self.category_id else None
+
+    def _build_category(self) -> None:
+        category = self._current_category()
+        if category is None:
+            self.page = "categories"
+            self._build_categories()
+            return
+
+        async def roles(interaction: discord.Interaction) -> None:
+            values = interaction.data.get("values") or []
+            _update_ticket_category(category["id"], support_role_ids=[int(value) for value in values])
+            await self.show(interaction, notice="✅ Zapisano rangi obsługi kategorii.")
+
+        self._add(discord.ui.RoleSelect(
+            placeholder="🛡️ Rangi obsługujące tę kategorię", min_values=0, max_values=25,
+            default_values=_role_defaults(self.guild, category["support_role_ids"]),
+        ), roles, 0)
+
+        async def parent(interaction: discord.Interaction) -> None:
+            values = interaction.data.get("values") or []
+            _update_ticket_category(category["id"], parent_category_id=int(values[0]) if values else 0)
+            await self.show(interaction, notice="✅ Zapisano.")
+
+        self._add(discord.ui.ChannelSelect(
+            channel_types=[discord.ChannelType.category], placeholder="📁 Własna kategoria kanałów (pusta = z ustawień)",
+            min_values=0, max_values=1, default_values=_channel_defaults(self.guild, category["parent_category_id"]),
+        ), parent, 1)
+
+        async def edit(interaction: discord.Interaction) -> None:
+            await interaction.response.send_modal(TicketCategoryModal(self, category))
+
+        async def delete(interaction: discord.Interaction) -> None:
+            if not self.confirm_delete:
+                self.confirm_delete = True
+                await self.show(interaction, notice="⚠️ Kliknij jeszcze raz, aby usunąć kategorię.")
+                return
+            self.confirm_delete = False
+            _delete_ticket_category(self.guild.id, category["id"])
+            updated, _ = await refresh_ticket_panels_safe(self.guild)
+            self.category_id = None
+            await self.show(interaction, "categories", f"🗑️ Usunięto kategorię {category['name']}. Zaktualizowano paneli: {updated}.")
+
+        self._button("Nazwa, opis, powitanie, pytania", edit, 2, emoji="✏️", style=discord.ButtonStyle.primary)
+        self._button("Na pewno usunąć?" if self.confirm_delete else "Usuń", delete, 2, emoji="🗑️",
+                     style=discord.ButtonStyle.danger)
+        self._back(2, "categories")
+
+    def _embed_category(self) -> list[discord.Embed]:
+        category = self._current_category()
+        if category is None:
+            return self._embed_categories()
+        embed = discord.Embed(title=f"{category['emoji']} {category['name']}".strip(), color=TICKET_COLOR,
+                              description=f"Opis: {category['description'] or '—'}")
+        embed.add_field(name="Rangi obsługi", value=_roles_text(category["support_role_ids"]), inline=True)
+        embed.add_field(name="Kategoria kanałów",
+                        value=_channel_text(category["parent_category_id"]) if category["parent_category_id"] else "z ustawień",
+                        inline=True)
+        embed.add_field(name="Pytania przy otwieraniu",
+                        value="\n".join(f"{index}. {question}" for index, question in enumerate(category["questions"], 1))[:1024] or "brak",
+                        inline=False)
+        embed.add_field(name="Powitanie", value=(category["welcome_message"] or "domyślne")[:1024], inline=False)
+        preview = _ticket_welcome_embed(
+            {"number": 1, "created_at": int(time.time()), "category_name": category["name"]}, category,
+            self.guild.me, [(question, "(odpowiedź użytkownika)") for question in category["questions"]],
+        )
+        preview.set_footer(text="Podgląd wiadomości w nowym zgłoszeniu")
+        return [embed, preview]
+
+    # wysyłanie panelu
+    def _build_panel(self) -> None:
+        categories = _list_ticket_categories(self.guild.id)
+
+        async def channel(interaction: discord.Interaction) -> None:
+            values = interaction.data.get("values") or []
+            self.panel["channel_id"] = int(values[0]) if values else 0
+            await self.show(interaction)
+
+        self._add(discord.ui.ChannelSelect(
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news], placeholder="📍 Kanał, na który wysłać panel",
+            min_values=0, max_values=1, default_values=_channel_defaults(self.guild, self.panel["channel_id"]),
+        ), channel, 0)
+        if categories:
+            selected = set(self.panel["category_ids"] or [category["id"] for category in categories])
+            select = discord.ui.Select(placeholder="🎫 Kategorie na panelu", min_values=1, max_values=min(25, len(categories)),
+                                       options=[
+                discord.SelectOption(label=f"{category['emoji']} {category['name']}".strip()[:100], value=str(category["id"]),
+                                     default=category["id"] in selected)
+                for category in categories[:25]
+            ])
+
+            async def pick(interaction: discord.Interaction) -> None:
+                chosen = [int(value) for value in interaction.data.get("values") or []]
+                self.panel["category_ids"] = [] if len(chosen) == len(categories) else chosen
+                await self.show(interaction)
+
+            self._add(select, pick, 1)
+
+        async def text(interaction: discord.Interaction) -> None:
+            await interaction.response.send_modal(TicketPanelTextModal(self))
+
+        async def style(interaction: discord.Interaction) -> None:
+            self.panel["style"] = "select" if self.panel["style"] == "buttons" else "buttons"
+            await self.show(interaction)
+
+        async def send(interaction: discord.Interaction) -> None:
+            target = self.guild.get_channel(self.panel["channel_id"])
+            chosen = _panel_categories(self.guild.id, self.panel["category_ids"])
+            if target is None or not chosen:
+                await self.show(interaction, notice="⚠️ Wybierz kanał i co najmniej jedną kategorię.")
+                return
+            embed, view = build_ticket_panel(self.guild, self.panel["title"], self.panel["description"],
+                                             discord.Color(self.panel["color"]), self.panel["style"], chosen)
+            try:
+                message = await target.send(embed=embed, view=view)
+            except discord.HTTPException as error:
+                await self.show(interaction, notice=f"⚠️ Nie udało się wysłać: {type(error).__name__}: {error}"[:400])
+                return
+            _save_ticket_panel(self.guild.id, target.id, message.id, dict(self.panel, category_ids=self.panel["category_ids"]))
+            await self.show(interaction, "main", f"✅ Wysłano panel na {target.mention}.")
+
+        self._button("Tytuł, treść, kolor", text, 2, emoji="✏️")
+        self._button("Styl: lista wyboru" if self.panel["style"] == "select" else "Styl: przyciski", style, 2, emoji="🔀")
+        self._button("Wyślij panel", send, 2, emoji="📨", style=discord.ButtonStyle.success,
+                     disabled=not (self.panel["channel_id"] and categories))
+        self._back(2)
+
+    def _embed_panel(self) -> list[discord.Embed]:
+        categories = _panel_categories(self.guild.id, self.panel["category_ids"])
+        info = discord.Embed(
+            title="📋 Wyślij panel zgłoszeń",
+            description="Wybierz kanał i kategorie, ustaw tekst, a potem „Wyślij panel”. Poniżej podgląd.\n"
+                        f"Kanał: {_channel_text(self.panel['channel_id'])}\n"
+                        f"Przyciski: {', '.join(category['name'] for category in categories) or 'brak kategorii'}",
+            color=TICKET_COLOR,
+        )
+        preview = discord.Embed(title=self.panel["title"], description=self.panel["description"],
+                                color=discord.Color(self.panel["color"]))
+        if self.guild.icon:
+            preview.set_thumbnail(url=self.guild.icon.url)
+        return [info, preview]
+
+    # wysłane panele (usuwanie)
+    def _build_sent(self) -> None:
+        rows = _list_ticket_panel_rows(self.guild.id)
+        if self.pending_panel not in {message_id for _, message_id, _ in rows}:
+            self.pending_panel = None
+        if rows:
+            options = []
+            for channel_id, message_id, payload in rows[:25]:
+                channel = self.guild.get_channel(channel_id)
+                where = f"#{channel.name}" if channel else "usunięty kanał"
+                options.append(discord.SelectOption(
+                    label=f"{where} – {payload.get('title') or TICKET_PANEL_DEFAULT_TITLE}"[:100],
+                    value=str(message_id), default=message_id == self.pending_panel,
+                ))
+            select = discord.ui.Select(placeholder="🗑️ Wybierz panel do usunięcia…", options=options)
+
+            async def pick(interaction: discord.Interaction) -> None:
+                self.pending_panel = int(interaction.data["values"][0])
+                await self.show(interaction, notice="⚠️ Kliknij „Usuń panel”, aby usunąć wiadomość z kanału.")
+
+            self._add(select, pick, 0)
+
+        async def delete(interaction: discord.Interaction) -> None:
+            row = next((item for item in _list_ticket_panel_rows(self.guild.id) if item[1] == self.pending_panel), None)
+            if row is None:
+                await self.show(interaction, notice="⚠️ Ten panel już nie istnieje.")
+                return
+            channel_id, message_id, _ = row
+            channel = self.guild.get_channel(channel_id)
+            note = "🗑️ Usunięto panel."
+            if channel is not None:
+                try:
+                    await channel.get_partial_message(message_id).delete()
+                except discord.NotFound:
+                    note = "🗑️ Wiadomości już nie było – usunięto panel z listy."
+                except discord.HTTPException as error:
+                    await self.show(interaction, notice=f"⚠️ Nie udało się usunąć wiadomości: {type(error).__name__}: {error}"[:400])
+                    return
+            _delete_ticket_panel(self.guild.id, message_id)
+            self.pending_panel = None
+            await self.show(interaction, notice=note)
+
+        self._button("Usuń panel", delete, 1, emoji="🗑️", style=discord.ButtonStyle.danger,
+                     disabled=self.pending_panel is None)
+        self._back(1)
+
+    def _embed_sent(self) -> list[discord.Embed]:
+        rows = _list_ticket_panel_rows(self.guild.id)
+        lines = [
+            f"• https://discord.com/channels/{self.guild.id}/{channel_id}/{message_id} – {payload.get('title') or TICKET_PANEL_DEFAULT_TITLE}"
+            for channel_id, message_id, payload in rows
+        ]
+        embed = discord.Embed(
+            title="🗂️ Wysłane panele",
+            description="Wybierz panel z listy i kliknij „Usuń panel” – bot usunie jego wiadomość z kanału.\n\n"
+                        + ("\n".join(lines)[:3500] or "Brak wysłanych paneli."),
+            color=TICKET_COLOR,
+        )
+        return [embed]
+
+    # czarna lista
+    def _build_blacklist(self) -> None:
+        def setter(blocked: bool):
+            async def callback(interaction: discord.Interaction) -> None:
+                values = interaction.data.get("values") or []
+                for value in values:
+                    _set_ticket_blacklist(self.guild.id, int(value), blocked)
+                await self.show(interaction, notice="✅ Zablokowano." if blocked else "✅ Odblokowano.")
+            return callback
+
+        self._add(discord.ui.MentionableSelect(placeholder="🚫 Zablokuj osoby lub rangi", min_values=1, max_values=10),
+                  setter(True), 0)
+        self._add(discord.ui.MentionableSelect(placeholder="✅ Odblokuj osoby lub rangi", min_values=1, max_values=10),
+                  setter(False), 1)
+        self._back(2)
+
+    def _embed_blacklist(self) -> list[discord.Embed]:
+        ids = sorted(_ticket_blacklist(self.guild.id))
+        lines = [f"<@&{target_id}>" if self.guild.get_role(target_id) else f"<@{target_id}>" for target_id in ids]
+        embed = discord.Embed(title="🚫 Czarna lista zgłoszeń", color=TICKET_COLOR,
+                              description="Te osoby i rangi nie mogą otwierać zgłoszeń.\n\n" + ("\n".join(lines)[:3500] or "Lista jest pusta."))
+        return [embed]
+
+    # statystyki
+    def _build_stats(self) -> None:
+        self._back(0)
+
+    def _embed_stats(self) -> list[discord.Embed]:
+        stats = _ticket_stats(self.guild.id)
+        embed = discord.Embed(title="📊 Statystyki zgłoszeń", color=TICKET_COLOR)
+        embed.add_field(name="Otwarte", value=str(stats["open"]), inline=True)
+        embed.add_field(name="Zamknięte", value=str(stats["closed"]), inline=True)
+        embed.add_field(name="Nowe (7 dni)", value=str(stats["week"]), inline=True)
+        if stats["avg_seconds"]:
+            embed.add_field(name="Średni czas do zamknięcia", value=f"{stats['avg_seconds'] / 3600:.1f} h", inline=True)
+        if stats["claimed"]:
+            embed.add_field(name="Najczęściej przejmujący",
+                            value="\n".join(f"<@{uid}>: {count}" for uid, count in stats["claimed"]), inline=False)
+        if stats["closed_by"]:
+            embed.add_field(name="Najczęściej zamykający",
+                            value="\n".join(f"<@{uid}>: {count}" for uid, count in stats["closed_by"]), inline=False)
+        return [embed]
+
+
+async def refresh_ticket_panels_safe(guild: discord.Guild) -> tuple[int, int]:
+    try:
+        return await refresh_ticket_panels(guild)
+    except (discord.HTTPException, sqlite3.Error) as error:
+        await report_error(error, "tickets:refresh_panels")
+        return 0, 0
+
+
+class TicketLimitModal(discord.ui.Modal, title="Limit otwartych zgłoszeń"):
+    def __init__(self, view: TicketConfigView, current: int) -> None:
+        super().__init__(timeout=600)
+        self.config_view = view
+        self.limit_input = discord.ui.TextInput(label="Ile zgłoszeń może mieć otwartych jedna osoba (1–10)",
+                                          default=str(current), max_length=2)
+        self.add_item(self.limit_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        text = self.limit_input.value.strip()
+        if not text.isdigit() or not 1 <= int(text) <= 10:
+            await self.config_view.show(interaction, notice="⚠️ Podaj liczbę od 1 do 10.")
+            return
+        _update_ticket_settings(self.config_view.guild.id, max_open=int(text))
+        await self.config_view.show(interaction, notice="✅ Zapisano limit.")
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:limit_modal")
+
+
+class TicketCategoryModal(discord.ui.Modal):
+    def __init__(self, view: TicketConfigView, category: dict | None) -> None:
+        super().__init__(title="Edytuj kategorię" if category else "Nowa kategoria", timeout=900)
+        self.config_view = view
+        self.category = category
+        category = category or {}
+        self.name = discord.ui.TextInput(label="Nazwa", placeholder="np. Rekrutacja", max_length=80,
+                                         default=category.get("name"))
+        self.emoji = discord.ui.TextInput(label="Emoji (opcjonalnie)", placeholder="np. 📝", max_length=64,
+                                          required=False, default=category.get("emoji") or None)
+        self.description = discord.ui.TextInput(label="Krótki opis (opcjonalnie)", max_length=100, required=False,
+                                                default=category.get("description") or None)
+        self.welcome = discord.ui.TextInput(label="Wiadomość powitalna (puste = domyślna)", style=discord.TextStyle.paragraph,
+                                            max_length=2000, required=False, default=category.get("welcome_message") or None)
+        self.questions = discord.ui.TextInput(
+            label="Pytania przy otwieraniu – każde w nowej linii", style=discord.TextStyle.paragraph,
+            placeholder="Nick w grze\nKlasa / główna broń\nIle masz IP?", max_length=1000, required=False,
+            default="\n".join(category.get("questions") or []) or None,
+        )
+        for item in (self.name, self.emoji, self.description, self.welcome, self.questions):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        emoji = self.emoji.value.strip()
+        if not _valid_ticket_emoji(emoji):
+            await self.config_view.show(interaction, notice="⚠️ Niepoprawne emoji. Wklej zwykłe emoji albo <:nazwa:ID>.")
+            return
+        questions = [line.strip()[:200] for line in self.questions.value.splitlines() if line.strip()]
+        if len(questions) > TICKET_MAX_QUESTIONS:
+            await self.config_view.show(interaction, notice=f"⚠️ Maksymalnie {TICKET_MAX_QUESTIONS} pytań.")
+            return
+        fields = dict(name=self.name.value.strip(), emoji=emoji, description=self.description.value.strip(),
+                      welcome_message=self.welcome.value.strip(), questions=questions)
+        if self.category:
+            _update_ticket_category(self.category["id"], **fields)
+            self.config_view.category_id = self.category["id"]
+        else:
+            self.config_view.category_id = _add_ticket_category(
+                self.config_view.guild.id, fields["name"], emoji, fields["description"], 0, [],
+                fields["welcome_message"], questions,
+            )
+        updated, _ = await refresh_ticket_panels_safe(self.config_view.guild)
+        await self.config_view.show(interaction, "category",
+                             "✅ Zapisano kategorię." + (f" Zaktualizowano paneli: {updated}." if updated else ""))
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:category_modal")
+
+
+class TicketPanelTextModal(discord.ui.Modal, title="Wygląd panelu"):
+    def __init__(self, view: TicketConfigView) -> None:
+        super().__init__(timeout=900)
+        self.config_view = view
+        self.title_input = discord.ui.TextInput(label="Tytuł", max_length=256, default=view.panel["title"])
+        self.text = discord.ui.TextInput(label="Treść", style=discord.TextStyle.paragraph, max_length=4000,
+                                         default=view.panel["description"])
+        self.color = discord.ui.TextInput(label="Kolor HEX (np. #ffaa28)", max_length=7,
+                                          default=f"#{view.panel['color']:06x}")
+        for item in (self.title_input, self.text, self.color):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            color = int(self.color.value.strip().lstrip("#"), 16)
+        except ValueError:
+            await self.config_view.show(interaction, notice="⚠️ Niepoprawny kolor. Użyj np. #ffaa28.")
+            return
+        self.config_view.panel.update(title=self.title_input.value.strip(), description=self.text.value.strip(),
+                               color=max(0, min(0xFFFFFF, color)))
+        await self.config_view.show(interaction, notice="✅ Zapisano wygląd panelu.")
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await _ticket_report_interaction_error(interaction, error, "tickets:panel_text_modal")
+
+
+@bot.tree.command(name="tickety", description="Panel konfiguracji systemu zgłoszeń")
+@app_commands.guild_only()
+async def tickets_config_command(interaction: discord.Interaction) -> None:
+    if not has_restricted_command_access(interaction):
+        await interaction.response.send_message(RESTRICTED_COMMAND_DENIED, ephemeral=True)
+        return
+    view = TicketConfigView(interaction.guild, interaction.user.id)
+    await interaction.response.send_message(embeds=view.embeds(), view=view, ephemeral=True)
 
 
 # ── Start bota ───────────────────────────────────────────────────────────────
@@ -4648,13 +7517,13 @@ def _save_history_panel(view, message_id: int) -> None:
                 "player_id": view.selected_player_id, "period": view.selected_period_index}
     else:
         data = {"kind": "zvz", "guild_id": view.guild.id, "page": view.page, "player_id": view.player_id, "recent_only": view.recent_only}
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         connection.execute("INSERT OR REPLACE INTO persistent_panels (message_id, payload) VALUES (?, ?)",
                            (message_id, json.dumps(data)))
 
 
 def restore_history_panels() -> None:
-    with sqlite3.connect(DATABASE_FILE, timeout=15) as connection:
+    with _db() as connection:
         rows = connection.execute("SELECT message_id, payload FROM persistent_panels").fetchall()
     for message_id, payload in rows:
         try:
@@ -4673,30 +7542,43 @@ def restore_history_panels() -> None:
                 view.page = data["page"]
                 view.player_id = data["player_id"]
                 view.recent_only = data.get("recent_only", True)
-                view.period_button.label = "Cała historia" if view.recent_only else "Ostatnie 14 dni"
+                view.period_button.label = "Cała historia" if view.recent_only else "Ostatnie 7 dni"
             bot.add_view(view, message_id=message_id)
         except (ValueError, KeyError, TypeError) as error:
             print(f"Nie można odtworzyć panelu {message_id}: {error}")
 
 
 async def refresh_saved_event_panels() -> None:
-    """Usuwa stary przycisk z wiadomości zapisanych eventów."""
+    """Usuwa stary przycisk i dodaje przycisk edycji w wiadomościach zapisanych eventów."""
     for event in list(active_events.values()):
         try:
             channel = bot.get_channel(event.channel_id) or await bot.fetch_channel(event.channel_id)
             message = await channel.fetch_message(event.message_ids[0])
             ids = {getattr(child, "custom_id", None) for row in message.components for child in getattr(row, "children", ())}
-            if "mangowy:event:manage_signups" in ids:
+            # Odświeża też starsze panele bez przycisku edycji.
+            if "mangowy:event:manage_signups" in ids or "mangowy:event:edit" not in ids:
                 await message.edit(view=EventControlPanel(event, allow_settlement=event.allow_settlement))
+        except discord.NotFound:
+            # Wiadomość lub kanał eventu usunięto: zapomnij zapisany panel, żeby nie wracał przy restarcie.
+            active_events.pop(event.thread_id, None)
+            try:
+                await asyncio.to_thread(_delete_event_state, event.thread_id)
+            except sqlite3.Error as error:
+                await report_error(error, "event:forget_deleted")
+            print(f"Pominięto usunięty event {event.thread_id} ({event.title}).")
         except (discord.HTTPException, discord.ClientException, IndexError) as error:
             await report_error(error, "event:refresh_panel")
 
 
 async def restore_saved_events() -> None:
     """Odtwarza obsługę przycisków dla istniejących wiadomości."""
+    try:
+        cta_attendance.update(await asyncio.to_thread(_load_cta_attendance))
+    except sqlite3.Error as error:
+        await report_error(error, "cta_attendance:restore")
     for event in await asyncio.to_thread(_load_event_states):
         active_events[event.thread_id] = event
-        # Starsze /event rozpoznajemy po dostępności szablonów i rozliczeń.
+        # Starsze /cta rozpoznajemy po dostępności szablonów i rozliczeń.
         if event.allow_settlement and not event.is_zvz:
             event.is_zvz = True
             try:
@@ -4704,10 +7586,11 @@ async def restore_saved_events() -> None:
             except sqlite3.Error as error:
                 await report_error(error, "zvz:migrate_event")
         if event.ended and event.is_zvz:
+            attended = await finish_cta_attendance(event, live=False)
             try:
                 # INSERT OR IGNORE uzupełnia zapis, jeśli proces przerwano podczas kończenia.
                 await asyncio.to_thread(_record_zvz_content_activity, event.guild_id, event.thread_id,
-                    tuple(event.signups), event.title, event.ended_by_id or event.author_id, tuple(event.ended_by_role_ids))
+                    attended, event.title, event.ended_by_id or event.author_id, tuple(event.ended_by_role_ids))
             except sqlite3.Error as error:
                 await report_error(error, "zvz:restore_attendance")
         bot.add_view(EventControlPanel(event, allow_settlement=event.allow_settlement), message_id=event.message_ids[0])
@@ -4729,11 +7612,15 @@ async def on_ready() -> None:
         asyncio.create_task(refresh_saved_event_panels())
     if not expire_timed_objectives.is_running():
         expire_timed_objectives.start()
+    if not delete_ended_contents.is_running():
+        delete_ended_contents.start()
+    if not check_cta_attendance.is_running():
+        check_cta_attendance.start()
     if not disconnect_idle_voice.is_running():
         disconnect_idle_voice.start()
     try:
         await bot.change_presence(
-            activity=discord.Game(name=f"Mangowy bot • {BOT_VERSION}")
+            activity=discord.Game(name="Mangowy bot")
         )
         synced = await bot.tree.sync()
         guild_cleared = 0
@@ -4751,7 +7638,7 @@ async def on_ready() -> None:
         if not _bot_online_notified:
             await send_status_notice(
                 f"✅ Mangowy bot jest w pełni uruchomiony i gotowy. "
-                f"Wersja {BOT_VERSION}; zsynchronizowano {len(synced)} komend."
+                f"Zsynchronizowano {len(synced)} komend."
             )
             _bot_online_notified = True
     except discord.HTTPException as exc:
@@ -4761,6 +7648,41 @@ async def on_ready() -> None:
         while _startup_errors:
             startup_error, source = _startup_errors.pop(0)
             await report_error(startup_error, source)
+
+
+@bot.command(name="sync")
+async def sync_commands(ctx: commands.Context, tryb: str = "") -> None:
+    """Ręczna synchronizacja slash-komend. Użycie: @Mangowy bot sync [wyczysc]."""
+    if ctx.author.id != COMMAND_SYNC_OWNER_ID:
+        return  # Cicho ignorujemy innych użytkowników.
+    clear_guilds = tryb.lower() in {"wyczysc", "wyczyść", "clear"}
+    try:
+        synced = await bot.tree.sync()
+        guild_cleared = 0
+        if clear_guilds:
+            for guild in bot.guilds:
+                guild_object = discord.Object(id=guild.id)
+                # Usuwa stare kopie serwerowe; zostają wyłącznie komendy globalne.
+                bot.tree.clear_commands(guild=guild_object)
+                await bot.tree.sync(guild=guild_object)
+                guild_cleared += 1
+    except discord.HTTPException as exc:
+        await report_error(exc, "command:sync")
+        await ctx.reply(f"Synchronizacja nie powiodła się: {exc}", mention_author=False)
+        return
+    summary = f"Zsynchronizowano {len(synced)} komend globalnych."
+    if clear_guilds:
+        summary += f" Wyczyszczono kopie komend na {guild_cleared} serwerach."
+    print(summary)
+    await ctx.reply(f"✅ {summary} Nowe komendy mogą pojawić się w Discordzie z opóźnieniem.", mention_author=False)
+
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error: commands.CommandError) -> None:
+    # Zwykłe wzmianki bota bez znanej komendy nie są błędem.
+    if isinstance(error, commands.CommandNotFound):
+        return
+    await report_error(error, f"command:{ctx.command}")
 
 
 @bot.event
